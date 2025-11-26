@@ -1,0 +1,5 @@
+dataset/
+saved_models/
+logs/
+.ipynb_checkpoints/
+__pycache__/
