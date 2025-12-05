@@ -7,7 +7,6 @@ import glob
 import concurrent.futures
 import threading
 from time import sleep
-
 def ip_to_int(ip_str):
     """将IP地址字符串转换为整数表示"""
     #no nan
@@ -55,7 +54,7 @@ def extract_bidirectional_flow_features(pcap_file, output_dir="flows"):
                   "udp.checksum", "udp.checksum.status", "udp.stream", "data.len"]
     extract_str = " -e " + " -e ".join(fields) + " "
     excluded_protocols = {
-        'network_management_protocols': ['icmp', 'icmpv6', 'dhcp', 'dhcpv6', 'igmp', 'snmp', 'arp', 'cops', 'dns'],
+        'network_management_protocols': ['icmp', 'icmpv6', 'dhcp', 'dhcpv6', 'igmp', 'snmp', 'arp', 'cops'],
         'nat_protocols': ['nat-pmp', 'rsip'],
         'route_management_protocols': ['db-lsp', 'db-lsp-disc', 'pathport', 'stp', 'bfd_echo', 'bgp', 'ecmp'],
         'service_management_protocols': ['ssdp', 'lldp', 'srvloc', 'ipxsap', 'opa', 'cbsp'],
@@ -86,7 +85,7 @@ def extract_bidirectional_flow_features(pcap_file, output_dir="flows"):
     subprocess.run(tshark_cmd, shell=True, check=True)
     while not os.path.exists(tmp_path) or os.path.getsize(tmp_path) == 0:
         print(f"Waiting for {tmp_path} to be written...")
-        time.sleep(1)  # 每秒检查一次
+        sleep(1)
     # 读取 tshark 输出的临时文件
     df = pd.read_csv(tmp_path, sep="\t", header=None, names=fields, dtype=str)
     df_length = len(df)
@@ -167,7 +166,8 @@ def process_all_pcap_files(input_dir, output_root_dir):
 
 
 if __name__ == "__main__":
-    input_dir = "/root/table_transformer/dataset/iscxvpn2016/pcap"  # pcap 文件所在的目录
-    output_root_dir = "/root/table_transformer/dataset/iscxvpn2016/matrix"  # 输出根目录
+    dataset_name = "ustctfc2016"
+    input_dir = "/root/table_transformer/dataset/ustctfc2016/pcap"  # pcap 文件所在的目录
+    output_root_dir = "/root/table_transformer/dataset/ustctfc2016/matrix"  # 输出根目录
 
     process_all_pcap_files(input_dir, output_root_dir)

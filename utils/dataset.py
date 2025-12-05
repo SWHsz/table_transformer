@@ -4,91 +4,21 @@ import numpy as np
 import pandas as pd
 import torch
 from torch.utils.data import Dataset, DataLoader
+from config import Config
 
 # ==========================
 # 1. 配置：特征列 & PAD 值
 # ==========================
 
-FEATURE_COLUMNS = [
-    "frame.len",
-    "frame.time_delta",
-    "frame.time_relative",
-    "ip.len",
-    "ip.ttl",
-    "ip.proto",
-    "tcp.flags.syn",
-    "tcp.flags.ack",
-    "tcp.flags.fin",
-    "tcp.flags.reset",
-    "tcp.window_size",
-    "tcp.time_delta",
-    "l4_payload_len",
-    "direction",
-]
 
-PAD_VALUE = 0.0  # 对于缺失特征统一 PAD 为 0.0
+PAD_VALUE = -1.0 # 对于缺失特征统一 PAD 为 0.0
 
 
 # ==========================
 # 2. ISCX VPN 应用类型映射
 # ==========================
 
-ISCX_VPN_APP_TYPE_BY_DIR = {
-    # Chat / IM
-    "vpn_aim_chat1a": "chat",
-    "vpn_aim_chat1b": "chat",
-    "vpn_facebook_chat1a": "chat",
-    "vpn_facebook_chat1b": "chat",
-    "vpn_hangouts_chat1a": "chat",
-    "vpn_hangouts_chat1b": "chat",
-    "vpn_icq_chat1a": "chat",
-    "vpn_icq_chat1b": "chat",
-    "vpn_skype_chat1a": "chat",
-    "vpn_skype_chat1b": "chat",
 
-    # Email
-    "vpn_email2a": "email",
-    "vpn_email2b": "email",
-
-    # File transfer
-    "vpn_ftps_A": "file_transfer",
-    "vpn_ftps_B": "file_transfer",
-    "vpn_sftp_A": "file_transfer",
-    "vpn_sftp_B": "file_transfer",
-    "vpn_skype_files1a": "file_transfer",
-    "vpn_skype_files1b": "file_transfer",
-
-    # P2P
-    "vpn_bittorrent": "p2p",
-
-    # Video streaming
-    "vpn_netflix_A": "video_streaming",
-    "vpn_vimeo_A": "video_streaming",
-    "vpn_vimeo_B": "video_streaming",
-    "vpn_youtube_A": "video_streaming",
-
-    # Music streaming
-    "vpn_spotify_A": "music_streaming",
-
-    # Audio calls / VoIP
-    "vpn_facebook_audio2": "audio_call",
-    "vpn_hangouts_audio1": "audio_call",
-    "vpn_hangouts_audio2": "audio_call",
-    "vpn_skype_audio1": "audio_call",
-    "vpn_skype_audio2": "audio_call",
-    "vpn_voipbuster1a": "audio_call",
-    "vpn_voipbuster1b": "audio_call",
-}
-
-ISCX_VPN_APP_LABEL_MAP = {
-    "chat": 0,
-    "audio_call": 1,
-    "video_streaming": 2,
-    "music_streaming": 3,
-    "file_transfer": 4,
-    "email": 5,
-    "p2p": 6,
-}
 
 
 # ==========================
@@ -148,8 +78,7 @@ def select_early_middle_late_indices(L, x, y, z):
     """
     T = x + y + z
     # print(f"Selecting indices from length {L} with x={x}, y={y}, z={z}")
-    if L < 8:
-        return None
+
     if L <= T:
         return np.arange(0, L)
     # 前 x
@@ -198,8 +127,6 @@ def load_flow_csv_as_matrix(csv_path, x, y, z, feature_cols=None, pad_value=PAD_
     L, F = arr.shape
 
     # 如果流的长度小于 T（x + y + z），直接舍去
-    if L < 8:
-        return None  # 直接返回 None，表示该样本会被舍去
 
     # 选 indices
     idx = select_early_middle_late_indices(L, x, y, z)
@@ -249,8 +176,8 @@ class ISCXVPN_FlowMatrixDataset(Dataset):
         self.feature_cols = feature_cols or FEATURE_COLUMNS
         self.cache_in_memory = cache_in_memory
         
-        self.app_type_by_dir = app_type_by_dir or ISCX_VPN_APP_TYPE_BY_DIR
-        self.app_label_map = app_label_map or ISCX_VPN_APP_LABEL_MAP
+        self.app_type_by_dir = app_type_by_dir or APP_TYPE_BY_DIR
+        self.app_label_map = app_label_map or APP_LABEL_MAP
 
         self.samples = []   # list of (csv_path, label_idx)
         self._build_index()
@@ -310,7 +237,7 @@ class ISCXVPN_FlowMatrixDataset(Dataset):
         print(f"[FlowMatrixDataset] Label distribution: {label_count}")
         print(f"[FlowMatrixDataset] Found {len(self.samples)} valid flows.")
         print(f"[FlowMatrixDataset] App label map: {self.app_label_map}")
-        print(f"[FlowMatrixDataset] Skipped {skipped} dirs not in ISCX_VPN_APP_TYPE_BY_DIR.")
+        print(f"[FlowMatrixDataset] Skipped {skipped} dirs not in APP_TYPE_BY_DIR.")
         print(f"[FlowMatrixDataset] Skipped {invalid_samples} invalid samples due to length.")
     def __len__(self):
         return len(self.samples)
@@ -374,10 +301,14 @@ def flow_collate_fn(batch):
       labels: [B]
     """
     xs, labels = [], []
-    
+    cfg_t = Config.training
     for sample in batch:
         if sample[0] is not None:  # 只有有效样本才加入
-            x, label = sample
+            if cfg_t.TASK == "cls":
+                x, label = sample
+            else:
+                x = sample[0]
+                label = torch.tensor(-1).long()  # MVM 不需要标签，填充 -1
             xs.append(x)
             labels.append(label)
         else:
@@ -412,13 +343,6 @@ class NpyFlowDataset(torch.utils.data.Dataset):
             num_samples_to_show = 3
             time_step_to_show = 0  # 也可以改成 -1 表示最后一个时间步，或遍历多个时间步
 
-            print(f"\n正在检查要删除的特征（第24、25列，即索引23和24）在前 {num_samples_to_show} 个样本、时间步 {time_step_to_show} 的值：")
-            for i in range(min(num_samples_to_show, self.X.shape[0])):
-                feat_24 = self.X[i, time_step_to_show, 23]
-                feat_25 = self.X[i, time_step_to_show, 24]
-                print(f"样本 {i}: 第24列={feat_24:.4f}, 第25列={feat_25:.4f}")
-        # delete_features = [23,24,25,26,53,54]
-        # self.X = np.delete(self.X, delete_features, axis=2)  # 删除指定特征列
         
 
     def __len__(self):
@@ -428,4 +352,21 @@ class NpyFlowDataset(torch.utils.data.Dataset):
         return (
             torch.from_numpy(self.X[idx]).float(),
             torch.tensor(self.y[idx]).long()
+        )
+
+class Unlabeled_NpyFlowDataset(torch.utils.data.Dataset):
+    def __init__(self, x_path):
+        self.X = np.load(x_path)     # [N, T, F]
+        if debug:
+            # 打印原始数据形状
+            print(f"原始 X 形状: {self.X.shape}")  # 例如 (1000, 64, 30)
+
+        
+
+    def __len__(self):
+        return self.X.shape[0]
+
+    def __getitem__(self, idx):
+        return (
+            torch.from_numpy(self.X[idx]).float(),
         )

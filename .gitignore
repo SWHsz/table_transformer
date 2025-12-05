@@ -3,3 +3,4 @@ saved_models/
 logs/
 .ipynb_checkpoints/
 __pycache__/
+*.parquet
