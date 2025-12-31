@@ -6,7 +6,7 @@ from collections import Counter
 
 # ===== 配置区域 =====
 # 要统计的根目录（改成你的目录）
-ROOT_DIR = "/root/table_transformer/dataset/iscxvpn2016/matrix/vpn_youtube_A"
+ROOT_DIR = "/root/table_transformer/dataset/tls120/matrix/ctrip.com"
 
 # 网段掩码，比如 24 表示 /24 网段
 NETMASK = 24

@@ -57,6 +57,51 @@ class Flow2DEmbeddingPerFeature(nn.Module):
         emb = val_embed + time_pos + feat_pos    # [B, T, F, d]
         return emb
 
+class Flow2DEmbeddingShared(nn.Module):
+    """
+    所有特征共用一个 Linear(1 -> d_model) 的 2D embedding:
+    输入:  X [B, T, F]
+    输出:  emb [B, T, F, d_model]
+    """
+
+    def __init__(self, num_features: int, d_model: int, max_len: int = 512):
+        super().__init__()
+        self.num_features = num_features
+        self.d_model = d_model
+        self.max_len = max_len
+
+        # 所有特征共用一个线性层: 标量 -> d 维向量
+        self.shared_linear = nn.Linear(1, d_model)
+
+        # 时间位置编码 P_time[t]
+        self.time_embed = nn.Embedding(max_len, d_model)
+
+        # 特征位置编码 P_feat[f]
+        self.feat_embed = nn.Embedding(num_features, d_model)
+
+    def forward(self, x: torch.Tensor):
+        """
+        x: [B, T, F]  （数值型特征，建议先做基础预处理/压缩，如 log(1+Δt) 等）
+        返回: [B, T, F, d_model]
+        """
+        B, T, F = x.shape
+        assert F == self.num_features, f"Expected F={self.num_features}, got {F}"
+        assert T <= self.max_len, f"T={T} > max_len={self.max_len}, 请增大 max_len"
+
+        # 方法1: reshape后统一处理（推荐，更高效）
+        x_reshaped = x.unsqueeze(-1)  # [B, T, F, 1]
+        val_embed = self.shared_linear(x_reshaped)  # [B, T, F, d_model]
+
+        # 时间位置编码: [T, d] -> [1, T, 1, d]
+        time_ids = torch.arange(T, device=x.device)
+        time_pos = self.time_embed(time_ids).view(1, T, 1, self.d_model)
+
+        # 特征位置编码: [F, d] -> [1, 1, F, d]
+        feat_ids = torch.arange(F, device=x.device)
+        feat_pos = self.feat_embed(feat_ids).view(1, 1, F, self.d_model)
+
+        emb = val_embed + time_pos + feat_pos    # [B, T, F, d]
+        return emb
 
 class FeedForward(nn.Module):
     """标准 Transformer FFN"""
@@ -182,7 +227,8 @@ class FlowTransformer2DPerFeature(nn.Module):
         dim_ff = max(dim_ff, d_model * 3)
         self.task = task
         self.num_features = num_features
-        self.embedding = Flow2DEmbeddingPerFeature(
+
+        self.embedding = Flow2DEmbeddingShared(
             num_features=num_features,
             d_model=d_model,
             max_len=max_len,
@@ -213,7 +259,7 @@ class FlowTransformer2DPerFeature(nn.Module):
 
             self.mlp_out = nn.Linear(mlp_hidden_dim, num_classes)
             self.dropout = nn.Dropout(dropout)
-        elif self.task == 'mvm' or self.task == 'mvm_v4':
+        else:
             self.pretrain_head = nn.Linear(d_model, 1)
         # 权重初始化
         self.apply(self.init_weights)
@@ -275,8 +321,9 @@ class FlowTransformer2DPerFeature(nn.Module):
         assert F == self.num_features, f"Expected F={self.num_features}, got {F}"
         h = self.encode(x, padding_mask=padding_mask)  # [B, T, F, D]
         B, T, F, D = h.shape
-        h = h.view(B * T, F, D)
+        
         if self.task == 'cls':
+            h = h.view(B * T, F, D)
         # 全局池化
             if padding_mask is not None:
                 mask = padding_mask  # [B, T], False=pad, True=valid
@@ -301,14 +348,12 @@ class FlowTransformer2DPerFeature(nn.Module):
 
             logits = self.mlp_out(pre_hidden)
             return logits, pre_hidden
-        elif self.task == 'mvm' or self.task == 'mvm_v4':
+        else:
             pred = self.pretrain_head(h).squeeze(-1)  # [B, T, F]
             if torch.isnan(pred).any() or torch.isinf(pred).any():
                 print(f"NaN/Inf detected in MVM prediction: {pred}")
                 raise ValueError("NaN/Inf detected in MVM prediction")
             return pred
-        else:
-            raise ValueError(f"Unknown task: {self.task}")
         if torch.isnan(logits).any() or torch.isinf(logits).any():
             print(f"NaN/Inf detected in final logits: {logits}")
             raise ValueError("NaN/Inf detected in final logits")

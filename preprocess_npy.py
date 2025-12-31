@@ -14,6 +14,7 @@ import os
 PAD_VALUE=-1
 dataset_name = Config.dataset.dataset_name
 cfg_d = Config.dataset
+# print(f"CFG_D: {cfg_d.__dict__}")
 dataset = ISCXVPN_FlowMatrixDataset(
     root_dir=cfg_d.MATRIX_DIR,
     x=cfg_d.X,

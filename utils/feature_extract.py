@@ -134,25 +134,33 @@ def extract_bidirectional_flow_features(pcap_file, output_dir="flows"):
 
 def process_all_pcap_files(input_dir, output_root_dir):
     """
-    遍历指定目录下的所有 pcap 文件，并为每个文件创建输出目录。
+    遍历指定目录及其子目录下的所有 pcap 文件，并为每个文件创建输出目录。
     如果输出目录中已经存在文件，则跳过该 pcap。
     """
-    pcap_files = glob.glob(os.path.join(input_dir, "*.pcap"))
+    # 使用 glob 模式递归查找所有 pcap 文件
+    pcap_files = glob.glob(os.path.join(input_dir, '**', '*.pcap'), recursive=True)
     
     # 使用 ThreadPoolExecutor 并行处理
     with concurrent.futures.ThreadPoolExecutor() as executor:
         futures = []
         for pcap_file in pcap_files:
-            pcap_filename = os.path.basename(pcap_file)
-            output_dir_name = os.path.splitext(pcap_filename)[0]
-            output_dir = os.path.join(output_root_dir, output_dir_name)
-
+            # 获取相对路径
+            relative_path = os.path.relpath(pcap_file, input_dir)
+            # 获取 pcap 文件名及其父目录
+            output_dir_name = os.path.splitext(relative_path)[0]
+            print(f"Processing {pcap_file}, output dir name: {output_dir_name}")
+            label = output_dir_name.split(os.sep)[0]  # 假设第一级目录是标签
+            output_dir = os.path.join(output_root_dir, os.path.dirname(label))
+            
+            output_dir = output_dir  + label
+            # print(f"Output dir: {output_dir}")  
+            # exit(0)
             # 如果输出目录存在并且有 CSV 文件 → 跳过
-            if os.path.exists(output_dir):
-                existing_csv = glob.glob(os.path.join(output_dir, "*.csv"))
-                if len(existing_csv) > 0:
-                    print(f"[SKIP] {pcap_file} → 输出目录已存在且有 {len(existing_csv)} 个 CSV 文件，跳过。")
-                    continue
+            # if os.path.exists(output_dir):
+            #     existing_csv = glob.glob(os.path.join(output_dir, "*.csv"))
+            #     if len(existing_csv) > 0:
+            #         print(f"[SKIP] {pcap_file} → 输出目录已存在且有 {len(existing_csv)} 个 CSV 文件，跳过。")
+            #         continue
 
             # 目录不存在就创建
             os.makedirs(output_dir, exist_ok=True)
@@ -167,7 +175,7 @@ def process_all_pcap_files(input_dir, output_root_dir):
 
 if __name__ == "__main__":
     dataset_name = "ustctfc2016"
-    input_dir = "/root/table_transformer/dataset/ustctfc2016/pcap"  # pcap 文件所在的目录
-    output_root_dir = "/root/table_transformer/dataset/ustctfc2016/matrix"  # 输出根目录
+    input_dir = "/root/table_transformer/dataset/tls120/pcap"  # pcap 文件所在的目录
+    output_root_dir = "/root/table_transformer/dataset/tls120/matrix"  # 输出根目录
 
     process_all_pcap_files(input_dir, output_root_dir)

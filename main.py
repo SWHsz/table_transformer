@@ -12,6 +12,60 @@ from utils.dataset import ISCXVPN_FlowMatrixDataset, flow_collate_fn
 from utils.feature_extract import process_all_pcap_files
 from utils.dataset import NpyFlowDataset, Unlabeled_NpyFlowDataset
 from tqdm import tqdm
+
+import torch
+
+
+def collect_per_feature_recon_loss(model, dataloader, device, num_features):
+    """
+    统计每个特征维度在 MVM v4 下的平均重建 MSE。
+    假设 dataloader 返回: (x_batch, attn_mask, label)
+      - x_batch: [B, T, F]  已经做过归一化
+      - attn_mask: [B, T]   True=valid, False=pad
+    预训练的 mask 由 make_mvm_v4_masks 动态生成。
+    """
+    cfg_p = Config.pretrain
+    # 做 MVM 的特征（全局 feature index），和你预训练时保持一致
+    mvm_feat_idx = torch.tensor(cfg_p.MVM_FEATURE_IDX, device=device)  # [K]
+
+    model.eval()
+    feature_loss_sum = torch.zeros(num_features, device=device)
+    feature_count = torch.zeros(num_features, device=device)
+
+    with torch.no_grad():
+        for x_batch, attn_mask, _ in dataloader:
+            # x_batch: [B, T, F]
+            # attn_mask: [B, T]
+            x_batch = x_batch.to(device)
+            attn_mask = attn_mask.to(device)
+
+            # 和预训练完全一致地生成 mask
+            x_masked, token_value_mask, feat_value_mask = make_mvm_v4_masks(
+                x_batch,
+                attn_mask,
+                token_mask_ratio=cfg_p.MVM_MASK_RATIO,
+                feat_mask_ratio=cfg_p.MVM_MASK_RATIO,
+                mvm_feat_idx=mvm_feat_idx,
+            )
+
+            # 前向：task=='mvm' 时，model 返回 [B, T, F]
+            pred = model(x_masked, padding_mask=attn_mask)  # [B, T, F]
+
+            # 平方误差
+            diff = (pred - x_batch) ** 2     # [B, T, F]
+            # 总的“需要重建”的 mask：时间+特征 两路都算
+            mask = token_value_mask | feat_value_mask   # [B, T, F]，bool/0-1 都行
+
+            # 对每个 feature f 累加 loss & count
+            # 非 MVM_FEATURE_IDX 的那些特征，mask 全是 0，自然 loss/count 都是 0
+            loss_per_f = (diff * mask).sum(dim=(0, 1))        # [F]
+            count_per_f = mask.sum(dim=(0, 1)) + 1e-8         # [F]
+
+            feature_loss_sum += loss_per_f
+            feature_count += count_per_f
+
+    mean_feature_loss = (feature_loss_sum / feature_count).detach().cpu().numpy()
+    return mean_feature_loss
 def make_mvm_v4_masks(
     x: torch.Tensor,
     padding_mask: torch.Tensor,
@@ -92,7 +146,18 @@ def run_mvm_v4_pretrain(model, train_loader, device):
 
     # MVM 特征列索引
     mvm_feat_idx = torch.tensor(Config.pretrain.MVM_FEATURE_IDX, device=device)  # [K]
-
+    watch_feat_idx_global = getattr(cfg_p, "WATCH_FEATURE_IDX", [])
+    watch_feat_idx_global = torch.tensor(watch_feat_idx_global, device=device)  # [W]
+    if len(watch_feat_idx_global) > 0:
+        # 每个 watch_feat 在 mvm_feat_idx 中的位置
+        watch_local_mask = (mvm_feat_idx.unsqueeze(0) == watch_feat_idx_global.unsqueeze(1))  # [W,K]
+        watch_local_pos = watch_local_mask.long().argmax(dim=1)  # [W]，如果保证一定在里面
+        # 只保留真的存在于 MVM_FEATURE_IDX 里的那些
+        valid = watch_local_mask.any(dim=1)
+        watch_local_pos = watch_local_pos[valid]          # [W']
+        watch_feat_idx_global = watch_feat_idx_global[valid]  # 对应的全局 index
+    else:
+        watch_local_pos = torch.tensor([], dtype=torch.long, device=device)
     for epoch in range(1, mvm_epochs + 1):
         model.train()
         total_loss = 0.0
@@ -161,7 +226,36 @@ def run_mvm_v4_pretrain(model, train_loader, device):
                 loss.backward()
                 torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=5.0)
                 optimizer.step()
+                if watch_local_pos.numel() > 0:
+                    with torch.no_grad():
+                        # 总的 mask = 时间 + 特征 两类都算需要预测
+                        total_mask_mvm = token_mask_mvm | feat_mask_mvm   # [B,T,K]
+                        sq_err = (pred_mvm - target_mvm) ** 2             # [B,T,K]
 
+                        per_watch_loss = []
+                        for j, k_local in enumerate(watch_local_pos):
+                            mask_k = total_mask_mvm[:, :, k_local]        # [B,T]
+                            if mask_k.any():
+                                err_k = sq_err[:, :, k_local]
+                                loss_k = (err_k[mask_k]).mean()
+                                per_watch_loss.append(loss_k.item())
+                            else:
+                                per_watch_loss.append(float('nan'))
+
+                        # 打到 tqdm 的后缀里，不要每次 print 一大堆
+                        watch_log = {
+                            f"feat[{int(watch_feat_idx_global[j].item())}]": f"{per_watch_loss[j]:.4f}"
+                            for j in range(len(per_watch_loss))
+                        }
+                else:
+                    watch_log = {}
+                logging.info(
+                    f"[MVMv4] Epoch {epoch} | "
+                    f"Batch Loss: {loss.item():.4f} | "
+                    f"Time Loss: {loss_time.item():.6f} | "
+                    f"Feat Loss: {loss_feat.item():.6f} | "
+                    f"{watch_log}"
+                )
                 # 更新进度条的描述信息
                 pbar.set_postfix(
                     {'Train Loss': total_loss / (pbar.n + 1), 
@@ -188,7 +282,7 @@ def run_mvm_v4_pretrain(model, train_loader, device):
         )
 
     # 预训练完保存模型参数
-        save_path = os.path.join(cfg_misc.MODEL_SAVE_PATH, f"mvm_v4_pretrained_model_{epoch}.pth")
+        save_path = os.path.join(cfg_misc.MODEL_SAVE_PATH, f"mvm_v4_abat_pretrained_model_{epoch}.pth")
         torch.save(model.state_dict(), save_path)
     print(f"[INFO] Saved MVM v4 pretrained model to {save_path}")
 
@@ -526,7 +620,7 @@ def main():
     # 1. DataLoader
     if cfg_t.TASK == 'cls':
         train_loader, val_loader, test_loader, num_classes = build_dataloaders_npy()
-    elif cfg_t.TASK == 'mvm' or cfg_t.TASK == 'mvm_v4':
+    else:
         dataset = Unlabeled_NpyFlowDataset(
             x_path=os.path.join(cfg_d.ROOT_DIR, "npy/X_mvm.npy"),
         )
@@ -547,19 +641,35 @@ def main():
 
     # 3. Loss & Optimizer
     if cfg_t.TASK == 'cls':
-        state_dict = torch.load('./saved_models/best_model_epoch_2.pth', map_location=device)
-        missing, unexpected = model.load_state_dict(state_dict, strict=False)
+        # 加载checkpoint
+        checkpoint = torch.load('/root/table_transformer/saved_models/mvm_v4_abat_pretrained_model_1.pth', map_location=device)
+        
+        # 过滤掉mlp_开头的参数
+        filtered_state_dict = {
+            k: v for k, v in checkpoint.items() 
+            if not k.startswith("mlp_")
+        }
+        
+        # 打印被过滤掉的参数
+        skipped_keys = [k for k in checkpoint.keys() if k.startswith("mlp_")]
+        if skipped_keys:
+            print("[INFO] Skipped MLP parameters:", skipped_keys)
+        
+        # 加载过滤后的参数
+        missing, unexpected = model.load_state_dict(filtered_state_dict, strict=False)
         print("[INFO] Loaded pretrained weights with:")
         print("  Missing keys   :", missing)
         print("  Unexpected keys:", unexpected)
+        
         criterion = nn.CrossEntropyLoss()
         # criterion = nn.CrossEntropyLoss(weight=train_class_weight.to(device))
+        
+        # 冻结encoder,只训练MLP
         for name, param in model.named_parameters():
-            # 如果你想冻结 encoder，只训练 MLP：
             if name.startswith("mlp_"):
                 param.requires_grad = True
             else:
-                param.requires_grad = False  # or False if you想完全冻结
+                param.requires_grad = False
         head_param = [p for p in model.parameters() if p.requires_grad]
         optimizer = optim.Adam(head_param, lr=cfg_t.LEARNING_RATE, weight_decay=1e-4)
         scheduler = StepLR(optimizer, step_size=50, gamma=0.8)
@@ -644,7 +754,7 @@ def main():
 
         # 把 MVM 特征列索引转成 tensor
         mvm_feat_idx = torch.tensor(cfg_p.MVM_FEATURE_IDX, device=device)  # [K]
-
+        print(f"[INFO] MVM feature shape:" , mvm_feat_idx.shape)
         for epoch in range(1, cfg_p.MVM_EPOCHS + 1):
             model.train()
             total_loss = 0.0
@@ -663,7 +773,7 @@ def main():
 
                 # 前向：task='mvm' 时 model 返回 [B,T,F]
                 pred = model(x_masked, padding_mask=attn_mask)  # [B,T,F]
-
+                print()
                 # 只在我们关心的几个特征列上做 MSE
                 pred_sel   = pred[:, :, mvm_feat_idx]       # [B,T,K]
                 target_sel = x_batch[:, :, mvm_feat_idx]    # [B,T,K]
@@ -693,5 +803,16 @@ def main():
             print(f"[INFO] Saved MVM pretrained model to {save_path}")
     elif cfg_t.TASK == 'mvm_v4':
         run_mvm_v4_pretrain(model, train_loader, device)
+    elif cfg_t.TASK == 'loss_eval':
+        model.load_state_dict(torch.load("/root/table_transformer/saved_models/mvm_v4_abat_pretrained_model_1.pth", map_location=device))
+        mean_feature_loss = collect_per_feature_recon_loss(
+            model,
+            train_loader,
+            device,
+            num_features=len(cfg_d.FEATURE_COLUMNS),
+        )
+        print("[INFO] Per-feature reconstruction loss:")
+        for i, col in enumerate(cfg_d.FEATURE_COLUMNS):
+            logging.info(f"Feature {col} (idx {i}): MSE Loss = {mean_feature_loss[i]:.6f}")
 if __name__ == "__main__":
     main()

@@ -176,9 +176,8 @@ class ISCXVPN_FlowMatrixDataset(Dataset):
         self.feature_cols = feature_cols or FEATURE_COLUMNS
         self.cache_in_memory = cache_in_memory
         
-        self.app_type_by_dir = app_type_by_dir or APP_TYPE_BY_DIR
-        self.app_label_map = app_label_map or APP_LABEL_MAP
-
+        self.app_type_by_dir = app_type_by_dir
+        self.app_label_map = app_label_map
         self.samples = []   # list of (csv_path, label_idx)
         self._build_index()
 
@@ -197,6 +196,7 @@ class ISCXVPN_FlowMatrixDataset(Dataset):
             class_name = os.path.basename(d)  # e.g., "vpn_aim_chat1a"
 
             app_type = self.app_type_by_dir.get(class_name, None)
+            print(f"Processing directory: {class_name}, app_type: {app_type}")
             if app_type is None:
                 # 这个目录没定义应用类型，跳过（比如你 matrix 里还有别的东西）
                 skipped += 1
@@ -349,6 +349,7 @@ class NpyFlowDataset(torch.utils.data.Dataset):
         return self.X.shape[0]
 
     def __getitem__(self, idx):
+        # self.X[idx][:, [1, 2, 3, 43, 44]] = -1
         return (
             torch.from_numpy(self.X[idx]).float(),
             torch.tensor(self.y[idx]).long()
