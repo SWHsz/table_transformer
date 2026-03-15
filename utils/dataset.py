@@ -6,6 +6,10 @@ import torch
 from torch.utils.data import Dataset, DataLoader
 from config import Config
 
+
+cfg_p = Config.pretrain
+
+MVM_IDX = cfg_p.MVM_FEATURE_IDX
 # ==========================
 # 1. 配置：特征列 & PAD 值
 # ==========================
@@ -304,7 +308,7 @@ def flow_collate_fn(batch):
     cfg_t = Config.training
     for sample in batch:
         if sample[0] is not None:  # 只有有效样本才加入
-            if cfg_t.TASK == "cls":
+            if cfg_t.TASK in {"cls", "attention_vis", "analysis", "open_set_tls120"}:
                 x, label = sample
             else:
                 x = sample[0]
@@ -349,7 +353,12 @@ class NpyFlowDataset(torch.utils.data.Dataset):
         return self.X.shape[0]
 
     def __getitem__(self, idx):
-        # self.X[idx][:, [1, 2, 3, 43, 44]] = -1
+        # 除了MVM_IDX都赋值为PAD_VALUE
+        x_sample = self.X[idx].copy()  # [T, F]
+        mask = np.ones_like(x_sample, dtype=bool)  # 初始化全True
+        mask[:, MVM_IDX] = False  # MVM_IDX位置设为False（
+        x_sample[mask] = PAD_VALUE  # 非MVM_IDX位置赋值为PAD_VALUE
+        self.X[idx] = x_sample
         return (
             torch.from_numpy(self.X[idx]).float(),
             torch.tensor(self.y[idx]).long()

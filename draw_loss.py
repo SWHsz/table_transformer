@@ -1,6 +1,13 @@
 import matplotlib.pyplot as plt
 import numpy as np
 import re
+font_path = '/usr/share/fonts/truetype/msttcorefonts/Times_New_Roman.ttf'
+from matplotlib import font_manager
+
+font_prop = font_manager.FontProperties(fname=font_path)
+
+# 在rcParams中直接指定字体家族
+plt.rcParams['pdf.fonttype'] = 42
 
 # === 你的数据（请自行替换） ===
 LOG_PATTERN = re.compile(
@@ -40,37 +47,63 @@ proto_color = {
 }
 
 # === 计算 loss 降幅比例 ===
-features = list(loss_all.keys())
-ratios = []
+import matplotlib.pyplot as plt
+import matplotlib.patches as mpatches
+import numpy as np
 
-colors = []
+# === 计算 log10 值并排序 ===
+log_loss_all = {f: np.log10(loss_all[f] + 1e-8) for f in common_features}
+log_loss_sem = {f: np.log10(loss_sem[f] + 1e-8) for f in common_features}
 
-for f in common_features:
-    r= np.log10(loss_all[f] + 1e-8) - np.log10(loss_sem[f] + 1e-8)
-    print(f)
-    print(r)
-    ratios.append(r)
-    colors.append(proto_color[proto(f)])
+# 按 loss_all 从大到小排序
+sorted_features = sorted(common_features, key=lambda f: log_loss_all[f], reverse=True)
+
+# 准备数据
+log_all_sorted = [log_loss_all[f] for f in sorted_features]
+log_sem_sorted = [log_loss_sem[f] for f in sorted_features]
+
+# 颜色：前3个深红色，其余深绿色
+colors = ['darkred' if i < 3 else 'darkgreen' for i in range(len(sorted_features))]
 
 # === 绘图 ===
-plt.figure(figsize=(12, 8))
-x = np.arange(len(common_features))
+plt.rcParams.update({
+    'font.size': 20,
+    'axes.titlesize': 22,
+    'axes.labelsize': 20,
+    'xtick.labelsize': 25,
+    'ytick.labelsize': 20,
+    'legend.fontsize': 30,
+})
 
-plt.bar(x, ratios, color=colors, alpha=0.8)
+fig, ax = plt.subplots(figsize=(18, 10))
+x = np.arange(len(sorted_features))
+width = 0.6
 
-plt.xticks(x, common_features, rotation=60, ha='right')
-plt.ylabel("Loss Reduction Ratio  ( (all - sem) / all )")
-plt.title("Per-feature MSE Loss Reduction after Semantic-aware Masking")
+# 绘制 w/o Selective Masking（实心填充）
+bars_all = ax.bar(x, log_all_sorted, width, color=colors, alpha=0.8, hatch='...', edgecolor='white')
+
+# 绘制 w/ Selective Masking（斜条纹）
+bars_sem = ax.bar(x, log_sem_sorted, width, color=colors, alpha=0.8, 
+                   hatch='///', edgecolor='white', linewidth=0.5)
+
+# x轴旋转角度改为45°
+ax.set_xticks(x)
+ax.set_xticklabels(sorted_features, rotation=45, ha='right')
+ax.set_ylabel(r"$\log_{10}$(MSE Loss)")
+
+# 添加y轴网格线
+ax.yaxis.grid(True, linestyle='--', alpha=0.5, zorder=0)
+ax.set_axisbelow(True)
 
 # 添加图例
-import matplotlib.patches as mpatches
 legend_handles = [
-    mpatches.Patch(color=proto_color["Frame"], label="Frame"),
-    mpatches.Patch(color=proto_color["IP"], label="IP"),
-    mpatches.Patch(color=proto_color["TCP"], label="TCP"),
+    mpatches.Patch(facecolor='darkred', alpha=0.8, label='Unstable FSU'),
+    mpatches.Patch(facecolor='darkgreen', alpha=0.8, label='Stable FSU'),
+    mpatches.Patch(facecolor='gray', alpha=0.8, label='w/o Selective Masking', hatch='...'),
+    mpatches.Patch(facecolor='gray', alpha=0.8, hatch='///', edgecolor='white', label='w/ Selective Masking'),
 ]
-plt.legend(handles=legend_handles, title="Protocol Layer")
+ax.legend(handles=legend_handles, loc='upper right')
 
 plt.tight_layout()
+plt.savefig("ablation_selective_masking.pdf", dpi=300, bbox_inches='tight')
 plt.show()
-plt.savefig("loss_reduction_ratio.png", dpi=300)

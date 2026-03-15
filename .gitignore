@@ -7,3 +7,10 @@ __pycache__/
 node_modules/
 *.png
 *.json
+*.pdf
+draw_*
+fuzzy_*
+generate_*
+*.tex
+*.csv
+.npz

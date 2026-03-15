@@ -10,19 +10,29 @@ from utils.dataset import (
     ISCXVPN_FlowMatrixDataset,
     load_flow_csv_as_matrix
 )
+from utils.unsupervised_dataset import (UnsupervisedFlowMatrixDataset, load_flow_csv_as_matrix)
 import os
 PAD_VALUE=-1
 dataset_name = Config.dataset.dataset_name
 cfg_d = Config.dataset
 # print(f"CFG_D: {cfg_d.__dict__}")
-dataset = ISCXVPN_FlowMatrixDataset(
+# dataset = ISCXVPN_FlowMatrixDataset(
+#     root_dir=cfg_d.MATRIX_DIR,
+#     x=cfg_d.X,
+#     y=cfg_d.Y,
+#     z=cfg_d.Z,
+#     feature_cols=cfg_d.FEATURE_COLUMNS,
+#     app_type_by_dir=cfg_d.APP_TYPE_BY_DIR,
+#     app_label_map=cfg_d.APP_LABEL_MAP,
+#     cache_in_memory=True,
+# )
+
+dataset = UnsupervisedFlowMatrixDataset(
     root_dir=cfg_d.MATRIX_DIR,
     x=cfg_d.X,
     y=cfg_d.Y,
     z=cfg_d.Z,
     feature_cols=cfg_d.FEATURE_COLUMNS,
-    app_type_by_dir=cfg_d.APP_TYPE_BY_DIR,
-    app_label_map=cfg_d.APP_LABEL_MAP,
     cache_in_memory=True,
 )
 
@@ -211,7 +221,7 @@ def preprocess_to_npy(dataset, out_x=f"./dataset/{dataset_name}/npy/flows_X.npy"
 
     X = []
     Y = []
-
+    print(len(dataset.samples))
     for i, (csv_path, label) in enumerate(dataset.samples):
         print(i)
         mat = load_flow_csv_as_matrix(
@@ -330,5 +340,5 @@ def build_pretrain_dataset_npy(
 
 
 if __name__ == "__main__":
-    preprocess_to_npy(dataset)
+    # preprocess_to_npy(dataset)
     build_pretrain_dataset_npy(dataset)
