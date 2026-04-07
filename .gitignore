@@ -13,4 +13,4 @@ fuzzy_*
 generate_*
 *.tex
 *.csv
-.npz
+*.npz

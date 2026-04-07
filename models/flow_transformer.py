@@ -1,97 +1,6 @@
-import os
-import warnings
-
 import torch
 import torch.nn as nn
 import torch.nn.functional as FU
-
-
-class FieldTypeEmbeddingWithPrior(nn.Module):
-    def __init__(
-        self,
-        num_fsu_types: int,
-        d_model: int,
-        prior_path: str,
-        fsu_names: list[str],
-        mode: str = "residual",
-    ):
-        super().__init__()
-        if mode not in {"frozen", "finetune", "residual"}:
-            raise ValueError(f"Unsupported fsu_prior_mode: {mode}")
-
-        prior_data = torch.load(prior_path, map_location="cpu")
-        prior_emb = prior_data["embeddings"].float()
-        prior_names = prior_data.get("fsu_names")
-        if prior_names is None:
-            raise ValueError(f"Missing fsu_names in prior file: {prior_path}")
-        if len(prior_names) != num_fsu_types:
-            raise ValueError(
-                f"Prior count mismatch: expected {num_fsu_types}, got {len(prior_names)} from {prior_path}"
-            )
-        if list(prior_names) != list(fsu_names):
-            mismatch_idx = next(
-                i for i, (expected, actual) in enumerate(zip(fsu_names, prior_names)) if expected != actual
-            )
-            raise ValueError(
-                "FSU prior names do not match model feature order at index "
-                f"{mismatch_idx}: expected '{fsu_names[mismatch_idx]}', got '{prior_names[mismatch_idx]}'"
-            )
-
-        self.mode = mode
-        self.num_fsu_types = num_fsu_types
-        self.d_model = d_model
-        prior_dim = prior_emb.shape[1]
-
-        if mode in {"frozen", "residual"}:
-            self.register_buffer("prior_embeddings", prior_emb)
-        else:
-            self.prior_embeddings = nn.Parameter(prior_emb)
-
-        self.projection = nn.Sequential(
-            nn.Linear(prior_dim, d_model),
-            nn.LayerNorm(d_model),
-        )
-
-        if mode == "residual":
-            self.residual = nn.Embedding(num_fsu_types, d_model)
-
-    def forward(self, fsu_indices: torch.Tensor):
-        prior = self.prior_embeddings[fsu_indices]
-        projected = self.projection(prior)
-        if self.mode == "residual":
-            projected = projected + self.residual(fsu_indices)
-        return projected
-
-    def reset_custom_parameters(self):
-        if self.mode == "residual":
-            nn.init.zeros_(self.residual.weight)
-
-
-def build_field_type_embedding(
-    num_fsu_types: int,
-    d_model: int,
-    fsu_names: list[str] | None = None,
-    fsu_prior_path: str = "",
-    fsu_prior_mode: str = "residual",
-):
-    if fsu_prior_path:
-        if not os.path.exists(fsu_prior_path):
-            warnings.warn(
-                f"fsu_prior_path does not exist: {fsu_prior_path}. Falling back to random nn.Embedding.",
-                stacklevel=2,
-            )
-        else:
-            return FieldTypeEmbeddingWithPrior(
-                num_fsu_types=num_fsu_types,
-                d_model=d_model,
-                prior_path=fsu_prior_path,
-                fsu_names=fsu_names or [str(i) for i in range(num_fsu_types)],
-                mode=fsu_prior_mode,
-            )
-
-    embedding = nn.Embedding(num_fsu_types, d_model)
-    nn.init.normal_(embedding.weight, std=0.02)
-    return embedding
 
 
 class Flow2DEmbeddingPerFeature(nn.Module):
@@ -101,16 +10,7 @@ class Flow2DEmbeddingPerFeature(nn.Module):
     输出:  emb [B, T, F, d_model]
     """
 
-    def __init__(
-        self,
-        num_features: int,
-        d_model: int,
-        max_len: int = 512,
-        fsu_names: list[str] | None = None,
-        fsu_prior_path: str = "",
-        fsu_prior_mode: str = "residual",
-        field_type_embedding: nn.Module | None = None,
-    ):
+    def __init__(self, num_features: int, d_model: int, max_len: int = 512):
         super().__init__()
         self.num_features = num_features
         self.d_model = d_model
@@ -126,16 +26,6 @@ class Flow2DEmbeddingPerFeature(nn.Module):
 
         # 特征位置编码 P_feat[f]
         self.feat_embed = nn.Embedding(num_features, d_model)
-        if field_type_embedding is not None:
-            self.field_type_embedding = field_type_embedding
-        else:
-            self.field_type_embedding = build_field_type_embedding(
-                num_fsu_types=num_features,
-                d_model=d_model,
-                fsu_names=fsu_names,
-                fsu_prior_path=fsu_prior_path,
-                fsu_prior_mode=fsu_prior_mode,
-            )
 
     def forward(self, x: torch.Tensor):
         """
@@ -163,16 +53,9 @@ class Flow2DEmbeddingPerFeature(nn.Module):
         # 特征位置编码: [F, d] -> [1, 1, F, d]
         feat_ids = torch.arange(F, device=x.device)
         feat_pos = self.feat_embed(feat_ids).view(1, 1, F, self.d_model)
-        field_type = self.field_type_embedding(feat_ids).view(1, 1, F, self.d_model)
 
-        emb = val_embed + time_pos + feat_pos + field_type    # [B, T, F, d]
+        emb = val_embed + time_pos + feat_pos    # [B, T, F, d]
         return emb
-
-    def reset_field_type_embedding(self):
-        if isinstance(self.field_type_embedding, FieldTypeEmbeddingWithPrior):
-            self.field_type_embedding.reset_custom_parameters()
-        elif isinstance(self.field_type_embedding, nn.Embedding):
-            nn.init.normal_(self.field_type_embedding.weight, std=0.02)
 
 class Flow2DEmbeddingShared(nn.Module):
     """
@@ -181,16 +64,7 @@ class Flow2DEmbeddingShared(nn.Module):
     输出:  emb [B, T, F, d_model]
     """
 
-    def __init__(
-        self,
-        num_features: int,
-        d_model: int,
-        max_len: int = 512,
-        fsu_names: list[str] | None = None,
-        fsu_prior_path: str = "",
-        fsu_prior_mode: str = "residual",
-        field_type_embedding: nn.Module | None = None,
-    ):
+    def __init__(self, num_features: int, d_model: int, max_len: int = 512):
         super().__init__()
         self.num_features = num_features
         self.d_model = d_model
@@ -204,16 +78,6 @@ class Flow2DEmbeddingShared(nn.Module):
 
         # 特征位置编码 P_feat[f]
         self.feat_embed = nn.Embedding(num_features, d_model)
-        if field_type_embedding is not None:
-            self.field_type_embedding = field_type_embedding
-        else:
-            self.field_type_embedding = build_field_type_embedding(
-                num_fsu_types=num_features,
-                d_model=d_model,
-                fsu_names=fsu_names,
-                fsu_prior_path=fsu_prior_path,
-                fsu_prior_mode=fsu_prior_mode,
-            )
 
     def forward(self, x: torch.Tensor):
         """
@@ -235,16 +99,9 @@ class Flow2DEmbeddingShared(nn.Module):
         # 特征位置编码: [F, d] -> [1, 1, F, d]
         feat_ids = torch.arange(F, device=x.device)
         feat_pos = self.feat_embed(feat_ids).view(1, 1, F, self.d_model)
-        field_type = self.field_type_embedding(feat_ids).view(1, 1, F, self.d_model)
 
-        emb = val_embed + time_pos + feat_pos + field_type    # [B, T, F, d]
+        emb = val_embed + time_pos + feat_pos    # [B, T, F, d]
         return emb
-
-    def reset_field_type_embedding(self):
-        if isinstance(self.field_type_embedding, FieldTypeEmbeddingWithPrior):
-            self.field_type_embedding.reset_custom_parameters()
-        elif isinstance(self.field_type_embedding, nn.Embedding):
-            nn.init.normal_(self.field_type_embedding.weight, std=0.02)
 
 class FeedForward(nn.Module):
     """标准 Transformer FFN"""
@@ -338,6 +195,72 @@ class AxialAttentionLayer(nn.Module):
         return x_out
 
 
+class FullAttentionLayer(nn.Module):
+    """
+    全注意力层：将 [B, T, F, D] 展平为 [B, T*F, D] 进行标准自注意力
+    接口与 AxialAttentionLayer 一致
+    """
+
+    def __init__(
+        self,
+        d_model: int,
+        nhead: int,
+        dim_ff: int,
+        dropout: float = 0.1,
+    ):
+        super().__init__()
+        self.d_model = d_model
+
+        # 标准多头自注意力
+        self.self_attn = nn.MultiheadAttention(
+            embed_dim=d_model, num_heads=nhead, dropout=dropout, batch_first=True
+        )
+
+        # Feed Forward Network
+        self.ffn = FeedForward(d_model, dim_ff, dropout)
+
+        # Layer Normalization
+        self.norm1 = nn.LayerNorm(d_model)
+        self.norm2 = nn.LayerNorm(d_model)
+
+        self.dropout = nn.Dropout(dropout)
+
+    def forward(self, x: torch.Tensor, padding_mask: torch.Tensor | None = None):
+        """
+        x: [B, T, F, D]
+        padding_mask: [B, T], True=valid, False=pad
+        返回: [B, T, F, D]
+        """
+        B, T, F, D = x.shape
+        assert D == self.d_model
+
+        # 展平为 [B, T*F, D]
+        x_flat = x.view(B, T * F, D)
+
+        # 构建 key_padding_mask: [B, T*F]
+        # padding_mask [B, T] -> 扩展到 [B, T*F]
+        if padding_mask is not None:
+            # padding_mask: True=valid, False=pad
+            # key_padding_mask: True=pad, False=valid (MultiheadAttention 的约定)
+            attn_mask = ~padding_mask.unsqueeze(-1).expand(-1, -1, F).reshape(B, T * F)
+        else:
+            attn_mask = None
+
+        # 自注意力
+        x_norm = self.norm1(x_flat)
+        attn_out, _ = self.self_attn(
+            x_norm, x_norm, x_norm, key_padding_mask=attn_mask
+        )
+        x_flat = x_flat + self.dropout(attn_out)
+
+        # Feed Forward
+        x_norm2 = self.norm2(x_flat)
+        x_flat = x_flat + self.dropout(self.ffn(x_norm2))
+
+        # 还原回 [B, T, F, D]
+        x_out = x_flat.view(B, T, F, D)
+        return x_out
+
 
 import torch.nn.init as init
 
@@ -361,31 +284,17 @@ class FlowTransformer2DPerFeature(nn.Module):
         max_len: int = 512,
         dropout: float = 0.1,
         mlp_hidden_dim: int = 1024,
-        fsu_names: list[str] | None = None,
-        fsu_prior_path: str = "",
-        fsu_prior_mode: str = "residual",
         
     ):
         super().__init__()
         dim_ff = max(dim_ff, d_model * 3)
         self.task = task
         self.num_features = num_features
-        shared_field_type_embedding = build_field_type_embedding(
-            num_fsu_types=num_features,
-            d_model=d_model,
-            fsu_names=fsu_names,
-            fsu_prior_path=fsu_prior_path,
-            fsu_prior_mode=fsu_prior_mode,
-        )
 
         self.embedding = Flow2DEmbeddingPerFeature(
             num_features=num_features,
             d_model=d_model,
             max_len=max_len,
-            fsu_names=fsu_names,
-            fsu_prior_path=fsu_prior_path,
-            fsu_prior_mode=fsu_prior_mode,
-            field_type_embedding=shared_field_type_embedding,
         ).to(device)
 
         self.layers = nn.ModuleList(
@@ -402,7 +311,7 @@ class FlowTransformer2DPerFeature(nn.Module):
         self.norm_final = nn.LayerNorm(d_model).to(device)
 
         # MLP 分类头
-        if self.task in {"cls", "analysis", "attention_vis", "open_set_tls120"}:
+        if self.task == 'cls' or self.task == "analysis" or self.task == "attention_vis":
             self.mlp_attn = nn.MultiheadAttention(
                 embed_dim=d_model,
                 num_heads=nhead,
@@ -417,7 +326,6 @@ class FlowTransformer2DPerFeature(nn.Module):
             self.pretrain_head = nn.Linear(d_model, 1).to(device)
         # 权重初始化
         self.apply(self.init_weights)
-        self.embedding.reset_field_type_embedding()
 
     def init_weights(self, m):
         if isinstance(m, nn.Linear):
@@ -477,7 +385,7 @@ class FlowTransformer2DPerFeature(nn.Module):
         h = self.encode(x, padding_mask=padding_mask)  # [B, T, F, D]
         B, T, F, D = h.shape
         
-        if self.task in {"cls", "analysis", "attention_vis", "open_set_tls120"}:
+        if self.task == 'cls' or self.task == "analysis" or self.task == "attention_vis":
             h = h.view(B * T, F, D)
         # 全局池化
             if padding_mask is not None:
@@ -509,12 +417,6 @@ class FlowTransformer2DPerFeature(nn.Module):
                 print(f"NaN/Inf detected in MVM prediction: {pred}")
                 raise ValueError("NaN/Inf detected in MVM prediction")
             return pred
-        if torch.isnan(logits).any() or torch.isinf(logits).any():
-            print(f"NaN/Inf detected in final logits: {logits}")
-            raise ValueError("NaN/Inf detected in final logits")
-
-
-        return logits, h_global
 
 class FeatureImportanceAnalyzer:
     """

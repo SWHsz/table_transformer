@@ -4,7 +4,7 @@ from torch import nn, optim
 from torch.utils.data import DataLoader
 import numpy as np
 import os
-from torch.utils.data import DataLoader, Dataset, random_split
+from torch.utils.data import DataLoader, random_split
 import logging
 from datetime import datetime
 from torch.optim.lr_scheduler import StepLR
@@ -13,50 +13,9 @@ from models.flow_transformer import FlowTransformer2DPerFeature, FeatureImportan
 from utils.dataset import ISCXVPN_FlowMatrixDataset, flow_collate_fn
 from utils.feature_extract import process_all_pcap_files
 from utils.dataset import NpyFlowDataset, Unlabeled_NpyFlowDataset
-from utils.open_set import OpenSetDetector
 from tqdm import tqdm
 
 import torch
-
-
-def load_model_state_compat(model, state_dict_or_path, device, *, strict: bool = False, log_prefix: str = "[INFO]"):
-    """
-    兼容旧 checkpoint：新增参数缺失时允许 missing keys，避免 field_type_embedding 引入后加载失败。
-    """
-    if isinstance(state_dict_or_path, str):
-        state_dict = torch.load(state_dict_or_path, map_location=device)
-    else:
-        state_dict = state_dict_or_path
-
-    model_state = model.state_dict()
-    filtered_state_dict = {}
-    skipped_keys = []
-    for key, value in state_dict.items():
-        if key not in model_state:
-            if "field_type_embedding" in key:
-                skipped_keys.append(f"{key} (missing in current model)")
-                continue
-            filtered_state_dict[key] = value
-            continue
-
-        if model_state[key].shape != value.shape:
-            if "field_type_embedding" in key:
-                skipped_keys.append(
-                    f"{key} (shape mismatch: ckpt {tuple(value.shape)} vs model {tuple(model_state[key].shape)})"
-                )
-                continue
-        filtered_state_dict[key] = value
-
-    if skipped_keys:
-        print(f"{log_prefix} Skipped incompatible field_type_embedding keys:")
-        for key in skipped_keys:
-            print("  -", key)
-
-    missing, unexpected = model.load_state_dict(filtered_state_dict, strict=strict)
-    print(f"{log_prefix} Loaded model weights with:")
-    print("  Missing keys   :", missing)
-    print("  Unexpected keys:", unexpected)
-    return missing, unexpected
 
 
 def collect_per_feature_recon_loss(model, dataloader, device, num_features):
@@ -168,6 +127,7 @@ def make_mvm_v4_masks(
     return x_masked, token_value_mask, feat_value_mask
 
 def run_mvm_v4_pretrain(model, train_loader, device):
+    
     cfg_d = Config.dataset
     cfg_misc = Config.miscellaneous
     cfg_t = Config.training
@@ -201,7 +161,7 @@ def run_mvm_v4_pretrain(model, train_loader, device):
         watch_feat_idx_global = watch_feat_idx_global[valid]  # 对应的全局 index
     else:
         watch_local_pos = torch.tensor([], dtype=torch.long, device=device)
-    for epoch in range(1, mvm_epochs + 1):
+    for epoch in range(2, mvm_epochs + 2):
         model.train()
         total_loss = 0.0
         total_time_loss = 0.0
@@ -364,190 +324,6 @@ def set_seed(seed: int):
     torch.cuda.manual_seed_all(seed)
 
 train_class_weight = None
-
-
-class CenterLoss(nn.Module):
-    def __init__(self, num_classes: int, feat_dim: int):
-        super().__init__()
-        self.centers = nn.Parameter(torch.randn(num_classes, feat_dim))
-
-    def forward(self, features: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
-        batch_centers = self.centers[labels]
-        return ((features - batch_centers) ** 2).sum(dim=1).mean()
-
-
-class IndexedNpyFlowDataset(Dataset):
-    """
-    使用全量 NPY + 索引构造子集，避免复制大数组。
-    支持：
-    - label_map: 原始标签 -> 新标签（已知类重映射）
-    - binary_mode: 输出已知/未知二分类标签（已知=0, 未知=1）
-    """
-    def __init__(self, X, y, indices, label_map=None, binary_mode=False, unknown_class_ids=None):
-        self.X = X
-        self.y = y
-        self.indices = np.asarray(indices, dtype=np.int64)
-        self.label_map = label_map
-        self.binary_mode = binary_mode
-        self.unknown_class_ids = set(int(v) for v in (unknown_class_ids or []))
-
-    def __len__(self):
-        return len(self.indices)
-
-    def __getitem__(self, idx):
-        real_idx = self.indices[idx]
-        # Ensure writable contiguous memory before torch.from_numpy (mmap slices are read-only).
-        x = np.array(self.X[real_idx], dtype=np.float32, copy=True)
-        raw_label = int(self.y[real_idx])
-
-        if self.binary_mode:
-            label = 1 if raw_label in self.unknown_class_ids else 0
-        elif self.label_map is not None:
-            label = self.label_map[raw_label]
-        else:
-            label = raw_label
-
-        return torch.from_numpy(x).float(), torch.tensor(label).long()
-
-
-def _split_indices_by_class(labels, class_ids, train_ratio, val_ratio, seed):
-    rng = np.random.default_rng(seed)
-    train_indices = []
-    val_indices = []
-    test_indices = []
-
-    for cls in class_ids:
-        cls_idx = np.flatnonzero(labels == cls)
-        if len(cls_idx) == 0:
-            raise ValueError(f"Class {cls} has no samples in flows_y.npy")
-
-        rng.shuffle(cls_idx)
-        n = len(cls_idx)
-        n_train = int(n * train_ratio)
-        n_val = int(n * val_ratio)
-
-        if n_train <= 0:
-            n_train = 1
-        if n_val <= 0 and n - n_train >= 2:
-            n_val = 1
-        if n_train + n_val >= n:
-            n_val = max(1, n - n_train - 1)
-            n_train = max(1, n - n_val - 1)
-
-        train_indices.extend(cls_idx[:n_train].tolist())
-        val_indices.extend(cls_idx[n_train:n_train + n_val].tolist())
-        test_indices.extend(cls_idx[n_train + n_val:].tolist())
-
-    return train_indices, val_indices, test_indices
-
-
-def build_open_set_tls120_dataloaders_npy():
-    """
-    TLS120 开放集实验:
-    - 仅 known classes 参与训练/验证/已知测试
-    - unknown classes 仅在开放集测试中出现
-    """
-    cfg_d = Config.dataset
-    cfg_t = Config.training
-    global train_class_weight
-
-    x_path = os.path.join(cfg_d.ROOT_DIR, "npy/flows_X.npy")
-    y_path = os.path.join(cfg_d.ROOT_DIR, "npy/flows_y.npy")
-    X = np.load(x_path, mmap_mode="r")
-    y = np.load(y_path)
-
-    all_class_ids = sorted(cfg_d.APP_LABEL_MAP.values())
-    if cfg_t.OPEN_SET_KNOWN_CLASS_IDS:
-        known_class_ids = sorted(set(int(v) for v in cfg_t.OPEN_SET_KNOWN_CLASS_IDS))
-    else:
-        known_class_ids = all_class_ids[:cfg_t.OPEN_SET_NUM_KNOWN_CLASSES]
-
-    unknown_class_ids = sorted(set(all_class_ids) - set(known_class_ids))
-    if not known_class_ids or not unknown_class_ids:
-        raise ValueError("Known/unknown class split is invalid. Please check open-set config.")
-
-    known_train_idx, known_val_idx, known_test_idx = _split_indices_by_class(
-        labels=y,
-        class_ids=known_class_ids,
-        train_ratio=cfg_t.OPEN_SET_TRAIN_RATIO,
-        val_ratio=cfg_t.OPEN_SET_VAL_RATIO,
-        seed=cfg_t.SEED,
-    )
-
-    unknown_idx = np.flatnonzero(np.isin(y, unknown_class_ids)).tolist()
-    rng = np.random.default_rng(cfg_t.SEED)
-    open_test_idx = np.array(known_test_idx + unknown_idx, dtype=np.int64)
-    rng.shuffle(open_test_idx)
-
-    known_label_map = {cls_id: idx for idx, cls_id in enumerate(known_class_ids)}
-    num_classes = len(known_class_ids)
-
-    train_dataset = IndexedNpyFlowDataset(X, y, known_train_idx, label_map=known_label_map)
-    val_dataset = IndexedNpyFlowDataset(X, y, known_val_idx, label_map=known_label_map)
-    known_test_dataset = IndexedNpyFlowDataset(X, y, known_test_idx, label_map=known_label_map)
-    open_test_dataset = IndexedNpyFlowDataset(
-        X,
-        y,
-        open_test_idx,
-        binary_mode=True,
-        unknown_class_ids=unknown_class_ids,
-    )
-
-    train_loader = DataLoader(
-        train_dataset,
-        batch_size=cfg_t.BATCH_SIZE,
-        shuffle=True,
-        num_workers=cfg_t.NUM_WORKERS,
-        collate_fn=flow_collate_fn,
-        pin_memory=True,
-    )
-    val_loader = DataLoader(
-        val_dataset,
-        batch_size=cfg_t.BATCH_SIZE,
-        shuffle=False,
-        num_workers=cfg_t.NUM_WORKERS,
-        collate_fn=flow_collate_fn,
-        pin_memory=True,
-    )
-    known_test_loader = DataLoader(
-        known_test_dataset,
-        batch_size=cfg_t.BATCH_SIZE,
-        shuffle=False,
-        num_workers=cfg_t.NUM_WORKERS,
-        collate_fn=flow_collate_fn,
-        pin_memory=True,
-    )
-    open_test_loader = DataLoader(
-        open_test_dataset,
-        batch_size=cfg_t.BATCH_SIZE,
-        shuffle=False,
-        num_workers=cfg_t.NUM_WORKERS,
-        collate_fn=flow_collate_fn,
-        pin_memory=True,
-    )
-
-    train_labels = np.array([known_label_map[int(y[idx])] for idx in known_train_idx], dtype=np.int64)
-    class_counts = np.bincount(train_labels, minlength=num_classes)
-    class_counts = np.maximum(class_counts, 1)
-    train_class_weight = torch.tensor(1.0 / class_counts, dtype=torch.float32)
-    train_class_weight = train_class_weight / train_class_weight.sum() * num_classes
-
-    print("[INFO][OpenSet] Known classes:", known_class_ids)
-    print("[INFO][OpenSet] Unknown classes:", unknown_class_ids)
-    print(
-        f"[INFO][OpenSet] Split sizes -> "
-        f"Train: {len(train_dataset)}, Val: {len(val_dataset)}, "
-        f"Known-Test: {len(known_test_dataset)}, Open-Test: {len(open_test_dataset)}"
-    )
-    print(f"[INFO][OpenSet] Train class weights: {train_class_weight.tolist()}")
-
-    split_meta = {
-        "known_class_ids": known_class_ids,
-        "unknown_class_ids": unknown_class_ids,
-    }
-    return train_loader, val_loader, known_test_loader, open_test_loader, num_classes, split_meta
-
-
 def build_dataloaders_npy():
     """
     构建基于 NPY 文件的训练 / 验证 / 测试 DataLoader
@@ -745,9 +521,6 @@ def build_model(num_classes: int, device: torch.device):
     cfg_d = Config.dataset
     cfg_m = Config.model
     cfg_t = Config.training
-    task = cfg_t.TASK
-    if task == "open_set_tls120":
-        task = "open_set_tls120"
     model = FlowTransformer2DPerFeature(
         device = device,
         num_features=len(cfg_d.FEATURE_COLUMNS),
@@ -755,15 +528,12 @@ def build_model(num_classes: int, device: torch.device):
         nhead=cfg_m.N_HEAD,
         num_layers=cfg_m.N_LAYERS,
         num_classes=num_classes,
-        task=task,
-        fsu_names=cfg_d.FEATURE_COLUMNS,
-        fsu_prior_path=cfg_m.FSU_PRIOR_PATH,
-        fsu_prior_mode=cfg_m.FSU_PRIOR_MODE,
+        task=cfg_t.TASK,
     )
     model.to(device)
     return model
 
-def train_one_epoch(model, train_loader, optimizer, criterion, device, epoch, center_loss_fn=None, center_loss_weight=0.0):
+def train_one_epoch(model, train_loader, optimizer, criterion, device, epoch):
     model.train()
     running_loss = 0.0
     running_correct = 0
@@ -779,12 +549,8 @@ def train_one_epoch(model, train_loader, optimizer, criterion, device, epoch, ce
             optimizer.zero_grad()
 
             # Forward pass using FlowTransformer2DPerFeature
-            logits, embeddings = model(x_batch, padding_mask=attn_mask)  # [B, num_classes]
-            cls_loss = criterion(logits, labels)
-            center_loss = torch.tensor(0.0, device=device)
-            if center_loss_fn is not None and center_loss_weight > 0.0:
-                center_loss = center_loss_fn(embeddings, labels)
-            loss = cls_loss + center_loss_weight * center_loss
+            logits, _ = model(x_batch, padding_mask=attn_mask)  # [B, num_classes]
+            loss = criterion(logits, labels)
             loss.backward()
             optimizer.step()
 
@@ -799,7 +565,6 @@ def train_one_epoch(model, train_loader, optimizer, criterion, device, epoch, ce
             pbar.set_postfix(
                 {'Train Loss': running_loss / (pbar.n + 1),
                  'Train Acc': running_correct / running_total,
-                 'Center Loss': center_loss.item() if center_loss_fn is not None else 0.0,
                  'LR': lr}
             )
 
@@ -841,168 +606,6 @@ def evaluate(model, test_loader, criterion, device):
     return epoch_loss, epoch_acc, marco_f1
 
 
-def collect_logits_embeddings_labels(model, dataloader, device):
-    model.eval()
-    all_logits = []
-    all_embeddings = []
-    all_labels = []
-
-    with torch.no_grad():
-        for x_batch, attn_mask, labels in dataloader:
-            x_batch = x_batch.to(device)
-            attn_mask = attn_mask.to(device)
-            labels = labels.to(device)
-
-            logits, embeddings = model(x_batch, padding_mask=attn_mask)
-            all_logits.append(logits.detach())
-            all_embeddings.append(embeddings.detach())
-            all_labels.append(labels.detach())
-
-    return (
-        torch.cat(all_logits, dim=0),
-        torch.cat(all_embeddings, dim=0),
-        torch.cat(all_labels, dim=0),
-    )
-
-
-def evaluate_open_set_binary(model, val_loader, open_test_loader, device, known_quantile):
-    from sklearn.metrics import accuracy_score, f1_score, precision_recall_fscore_support, roc_auc_score, confusion_matrix
-
-    val_logits, val_embeddings, val_labels = collect_logits_embeddings_labels(model, val_loader, device)
-    num_classes = val_logits.shape[1]
-    detector = OpenSetDetector(num_classes=num_classes, device=device)
-    detector.fit_known(known_embeddings=val_embeddings, known_labels=val_labels)
-    thresholds = detector.calibrate_thresholds(
-        val_logits=val_logits,
-        val_embeddings=val_embeddings,
-        known_quantile=known_quantile,
-    )
-
-    test_logits, test_embeddings, test_binary_labels = collect_logits_embeddings_labels(model, open_test_loader, device)
-    open_set_labels = detector.predict_open_set(
-        logits=test_logits,
-        embeddings=test_embeddings,
-        use_distance=True,
-        use_score=True,
-    )  # known: 0..C-1, unknown: -1
-
-    binary_labels = test_binary_labels.long().cpu().numpy()  # known=0, unknown=1
-    binary_pred = (open_set_labels == -1).long().cpu().numpy()  # predicted unknown=1
-    unknown_class_id = num_classes
-    open_set_labels_61 = open_set_labels.clone()
-    open_set_labels_61[open_set_labels_61 == -1] = unknown_class_id
-    multiclass_labels_61 = torch.where(
-        test_binary_labels == 1,
-        torch.full_like(test_binary_labels, unknown_class_id),
-        torch.argmax(test_logits, dim=1),
-    )
-
-    acc = accuracy_score(binary_labels, binary_pred)
-    precision, recall, f1, _ = precision_recall_fscore_support(
-        binary_labels, binary_pred, average="binary", zero_division=0
-    )
-    open_set_acc = accuracy_score(
-        multiclass_labels_61.detach().cpu().numpy(),
-        open_set_labels_61.detach().cpu().numpy(),
-    )
-    open_set_macro_f1 = f1_score(
-        multiclass_labels_61.detach().cpu().numpy(),
-        open_set_labels_61.detach().cpu().numpy(),
-        average="macro",
-        zero_division=0,
-    )
-
-    min_dist, _ = detector.mahalanobis_min_distance(test_embeddings)
-    energy_score, _ = detector.energy_score(test_logits)
-    # A continuous unknown score aligned with hybrid OR rule:
-    #   dist trigger: min_dist > dist_thr
-    #   score trigger: energy > score_thr
-    hybrid_unknown_score = torch.maximum(
-        min_dist - thresholds["distance_threshold"],
-        energy_score - thresholds["score_threshold"],
-    )
-
-    try:
-        auroc = roc_auc_score(binary_labels, hybrid_unknown_score.detach().cpu().numpy())
-    except ValueError:
-        auroc = float("nan")
-    cm = confusion_matrix(binary_labels, binary_pred, labels=[0, 1])
-    tn, fp, fn, tp = cm.ravel()
-    # User-requested FPR: unknown samples predicted as known.
-    # In standard binary terms (unknown=positive), this is FN rate on unknown class.
-    fpr_unknown_as_known = float(fn / (fn + tp + 1e-12))
-    # Conventional FPR for reference: known samples predicted as unknown.
-    fpr_known_as_unknown = float(fp / (fp + tn + 1e-12))
-
-    return {
-        "distance_threshold": float(thresholds["distance_threshold"]),
-        "score_threshold": float(thresholds["score_threshold"]),
-        "acc": float(acc),
-        "precision": float(precision),
-        "recall": float(recall),
-        "f1": float(f1),
-        "auroc": float(auroc),
-        "open_set_acc": float(open_set_acc),
-        "open_set_macro_f1": float(open_set_macro_f1),
-        "unknown_class_id": int(unknown_class_id),
-        "fpr_unknown_as_known": fpr_unknown_as_known,
-        "fpr_known_as_unknown": fpr_known_as_unknown,
-        "confusion_matrix": cm.tolist(),
-        "open_set_labels": open_set_labels.detach().cpu(),
-        "open_set_labels_61": open_set_labels_61.detach().cpu(),
-    }
-
-
-def evaluate_known_test_open_set(model, val_loader, known_test_loader, device, known_quantile):
-    from sklearn.metrics import accuracy_score, f1_score
-
-    val_logits, val_embeddings, val_labels = collect_logits_embeddings_labels(model, val_loader, device)
-    num_classes = val_logits.shape[1]
-    detector = OpenSetDetector(num_classes=num_classes, device=device)
-    detector.fit_known(known_embeddings=val_embeddings, known_labels=val_labels)
-    thresholds = detector.calibrate_thresholds(
-        val_logits=val_logits,
-        val_embeddings=val_embeddings,
-        known_quantile=known_quantile,
-    )
-
-    test_logits, test_embeddings, test_labels = collect_logits_embeddings_labels(model, known_test_loader, device)
-    open_set_labels = detector.predict_open_set(
-        logits=test_logits,
-        embeddings=test_embeddings,
-        use_distance=True,
-        use_score=True,
-    )  # known: 0..C-1, unknown: -1
-
-    unknown_class_id = num_classes
-    open_set_labels_61 = open_set_labels.clone()
-    open_set_labels_61[open_set_labels_61 == -1] = unknown_class_id
-
-    test_labels_61 = test_labels.clone()
-    open_set_acc = accuracy_score(
-        test_labels_61.detach().cpu().numpy(),
-        open_set_labels_61.detach().cpu().numpy(),
-    )
-    open_set_macro_f1 = f1_score(
-        test_labels_61.detach().cpu().numpy(),
-        open_set_labels_61.detach().cpu().numpy(),
-        average="macro",
-        zero_division=0,
-    )
-
-    return {
-        "distance_threshold": float(thresholds["distance_threshold"]),
-        "score_threshold": float(thresholds["score_threshold"]),
-        "open_set_acc": float(open_set_acc),
-        "open_set_macro_f1": float(open_set_macro_f1),
-        "rejected_known_count": int((open_set_labels == -1).sum().item()),
-        "num_known_test_samples": int(open_set_labels.numel()),
-        "unknown_class_id": int(unknown_class_id),
-        "open_set_labels": open_set_labels.detach().cpu(),
-        "open_set_labels_61": open_set_labels_61.detach().cpu(),
-    }
-
-
 def main():
     cfg_d = Config.dataset
     cfg_t = Config.training
@@ -1018,14 +621,9 @@ def main():
     )
     print(f"[INFO] Using device: {device}")
 
-    open_set_test_loader = None
-    open_set_meta = None
-
     # 1. DataLoader
-    if cfg_t.TASK == 'cls' or cfg_t.TASK == "attention_vis":
+    if cfg_t.TASK == 'cls' or cfg_t.TASK == "attention_vis" or cfg_t.TASK == "extract_emb":
         train_loader, val_loader, test_loader, num_classes = build_dataloaders_npy()
-    elif cfg_t.TASK == "open_set_tls120":
-        train_loader, val_loader, test_loader, open_set_test_loader, num_classes, open_set_meta = build_open_set_tls120_dataloaders_npy()
     elif cfg_t.TASK == 'analysis':
         train_loader, val_loader, test_loader, num_classes = build_dataloaders_npy()
         feature_names = [
@@ -1064,54 +662,45 @@ def main():
 
     model = build_model(num_classes, device)
     analyzer = FeatureImportanceAnalyzer(model, device=device)
-    center_loss_fn = None
     # 3. Loss & Optimizer
-    if cfg_t.TASK in {'cls', 'open_set_tls120'}:
+    if cfg_t.TASK == 'cls':
         # 加载checkpoint
         checkpoint = torch.load('/root/table_transformer/saved_models/final_model/mvm_v4_pretrained_model_5.pth', map_location=device)
         
         # 过滤掉mlp_开头的参数
         filtered_state_dict = {
-            # k: v for k, v in checkpoint.items() 
-            # if not k.startswith("mlp_")
+            k: v for k, v in checkpoint.items() 
+            if not k.startswith("mlp_")
         }
         
         # 打印被过滤掉的参数
-        skipped_keys = [
-            # k for k in checkpoint.keys() if k.startswith("mlp_")
-        ]
+        skipped_keys = [k for k in checkpoint.keys() if k.startswith("mlp_")]
         if skipped_keys:
             print("[INFO] Skipped MLP parameters:", skipped_keys)
         
         # 加载过滤后的参数
-        load_model_state_compat(model, filtered_state_dict, device, strict=False)
+        missing, unexpected = model.load_state_dict(filtered_state_dict, strict=False)
+        print("[INFO] Loaded pretrained weights with:")
+        print("  Missing keys   :", missing)
+        print("  Unexpected keys:", unexpected)
         
         criterion = nn.CrossEntropyLoss()
         # criterion = nn.CrossEntropyLoss(weight=train_class_weight.to(device))
-        if getattr(cfg_t, "USE_CENTER_LOSS", False):
-            center_loss_fn = CenterLoss(num_classes=num_classes, feat_dim=model.mlp_hidden.out_features).to(device)
         
         # 冻结encoder,只训练MLP
         for name, param in model.named_parameters():
             if name.startswith("mlp_"):
                 param.requires_grad = True
             else:
-                param.requires_grad = True
+                param.requires_grad = False
         head_param = [p for p in model.parameters() if p.requires_grad]
-        if center_loss_fn is not None:
-            head_param += list(center_loss_fn.parameters())
         optimizer = optim.Adam(head_param, lr=cfg_t.LEARNING_RATE, weight_decay=1e-4)
         scheduler = StepLR(optimizer, step_size=50, gamma=0.8)
     elif cfg_t.TASK == 'analysis':
-        load_model_state_compat(
-            model,
-            '/root/table_transformer/saved_models/final_model/iscxbest.pth',
-            device,
-            strict=False,
-        )
+        model.load_state_dict(torch.load('/root/table_transformer/saved_models/final_model/iscxbest.pth', map_location=device))
     elif cfg_t.TASK == 'attention_vis':
         model_path = "saved_models/final_model/tlsbest.pth"
-        load_model_state_compat(model, model_path, device, strict=False)
+        model.load_state_dict(torch.load(model_path, map_location=device))
         print(f"[INFO] Loaded model from {model_path}")
 
     time = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -1141,14 +730,7 @@ def main():
         for epoch in range(1, cfg_t.EPOCHS + 1):
             
             train_loss, train_acc = train_one_epoch(
-                model,
-                train_loader,
-                optimizer,
-                criterion,
-                device,
-                epoch,
-                center_loss_fn=center_loss_fn,
-                center_loss_weight=getattr(cfg_t, "CENTER_LOSS_WEIGHT", 0.0),
+                model, train_loader, optimizer, criterion, device, epoch
             )
             scheduler.step()
             current_para = get_para_vec(model)
@@ -1188,253 +770,6 @@ def main():
                 )
                 torch.save(model.state_dict(), save_path)
                 print(f"[INFO] Saved checkpoint to {save_path}")
-    elif cfg_t.TASK == 'open_set_tls120':
-        prev_para = get_para_vec(model)
-        open_set_eval_interval = max(1, int(getattr(cfg_t, "OPEN_SET_EVAL_INTERVAL", 10)))
-
-        pretrain_known_test_loss, pretrain_known_test_acc, pretrain_known_test_f1 = evaluate(
-            model, test_loader, criterion, device
-        )
-        pretrain_open_metrics = evaluate_open_set_binary(
-            model=model,
-            val_loader=val_loader,
-            open_test_loader=open_set_test_loader,
-            device=device,
-            known_quantile=cfg_t.OPEN_SET_THRESHOLD_QUANTILE,
-        )
-
-        print(
-            f"[OpenSet][PreTrain][Known-Test] Loss: {pretrain_known_test_loss:.4f} | "
-            f"Acc: {pretrain_known_test_acc:.4f} | Macro F1: {pretrain_known_test_f1:.4f}"
-        )
-        print(
-            "[OpenSet][PreTrain][Known-vs-Unknown] "
-            f"DistThr: {pretrain_open_metrics['distance_threshold']:.6f} | "
-            f"ScoreThr: {pretrain_open_metrics['score_threshold']:.6f} | "
-            f"OpenSetAcc(61): {pretrain_open_metrics['open_set_acc']:.4f} | "
-            f"OpenSetMacroF1(61): {pretrain_open_metrics['open_set_macro_f1']:.4f} | "
-            f"Acc: {pretrain_open_metrics['acc']:.4f} | "
-            f"Precision: {pretrain_open_metrics['precision']:.4f} | "
-            f"Recall: {pretrain_open_metrics['recall']:.4f} | "
-            f"F1: {pretrain_open_metrics['f1']:.4f} | "
-            f"AUROC: {pretrain_open_metrics['auroc']:.4f} | "
-            f"FPR(unknown->known): {pretrain_open_metrics['fpr_unknown_as_known']:.4f}"
-        )
-        print(
-            f"[OpenSet][PreTrain][OpenSetLabels] PredUnknown(-1) Count: "
-            f"{(pretrain_open_metrics['open_set_labels'] == -1).sum().item()} / "
-            f"{pretrain_open_metrics['open_set_labels'].numel()}"
-        )
-        print(f"[OpenSet][PreTrain][UnknownClassId] {pretrain_open_metrics['unknown_class_id']}")
-        print(
-            f"[OpenSet][PreTrain][ConfusionMatrixBinary][[known,unknown],[known,unknown]]: "
-            f"{pretrain_open_metrics['confusion_matrix']}"
-        )
-        logging.info(
-            f"[OpenSet][PreTrain][Known-Test] Loss: {pretrain_known_test_loss:.4f} | "
-            f"Acc: {pretrain_known_test_acc:.4f} | Macro F1: {pretrain_known_test_f1:.4f}"
-        )
-        logging.info(
-            "[OpenSet][PreTrain][Known-vs-Unknown] "
-            f"DistThr: {pretrain_open_metrics['distance_threshold']:.6f} | "
-            f"ScoreThr: {pretrain_open_metrics['score_threshold']:.6f} | "
-            f"OpenSetAcc(61): {pretrain_open_metrics['open_set_acc']:.4f} | "
-            f"OpenSetMacroF1(61): {pretrain_open_metrics['open_set_macro_f1']:.4f} | "
-            f"Acc: {pretrain_open_metrics['acc']:.4f} | "
-            f"Precision: {pretrain_open_metrics['precision']:.4f} | "
-            f"Recall: {pretrain_open_metrics['recall']:.4f} | "
-            f"F1: {pretrain_open_metrics['f1']:.4f} | "
-            f"AUROC: {pretrain_open_metrics['auroc']:.4f} | "
-            f"FPR(unknown->known): {pretrain_open_metrics['fpr_unknown_as_known']:.4f}"
-        )
-        logging.info(
-            f"[OpenSet][PreTrain][OpenSetLabels] PredUnknown(-1) Count: "
-            f"{(pretrain_open_metrics['open_set_labels'] == -1).sum().item()} / "
-            f"{pretrain_open_metrics['open_set_labels'].numel()}"
-        )
-        logging.info(f"[OpenSet][PreTrain][UnknownClassId] {pretrain_open_metrics['unknown_class_id']}")
-        logging.info(
-            f"[OpenSet][PreTrain][ConfusionMatrixBinary][[known,unknown],[known,unknown]]: "
-            f"{pretrain_open_metrics['confusion_matrix']}"
-        )
-
-        for epoch in range(1, cfg_t.EPOCHS + 1):
-            train_loss, train_acc = train_one_epoch(
-                model,
-                train_loader,
-                optimizer,
-                criterion,
-                device,
-                epoch,
-                center_loss_fn=center_loss_fn,
-                center_loss_weight=getattr(cfg_t, "CENTER_LOSS_WEIGHT", 0.0),
-            )
-            scheduler.step()
-            current_para = get_para_vec(model)
-            para_diff = (current_para - prev_para).abs().mean().item()
-            val_loss, val_acc, val_macro_f1 = evaluate(model, val_loader, criterion, device)
-
-            print(
-                f"[OpenSet][Epoch {epoch}/{cfg_t.EPOCHS}] "
-                f"Train Loss: {train_loss:.4f} | Train Acc: {train_acc:.4f} | "
-                f"Val Loss: {val_loss:.4f} | Val Acc: {val_acc:.4f} | Val Macro F1: {val_macro_f1:.4f} | "
-                f"Para Diff: {para_diff:.6f}"
-            )
-            logging.info(
-                f"[OpenSet][Epoch {epoch}/{cfg_t.EPOCHS}] "
-                f"Train Loss: {train_loss:.4f} | Train Acc: {train_acc:.4f} | "
-                f"Val Loss: {val_loss:.4f} | Val Acc: {val_acc:.4f} | Val Macro F1: {val_macro_f1:.4f}"
-            )
-            prev_para = current_para
-
-            if cfg_misc.SAVE_MODEL and val_acc > best_val_acc:
-                best_val_acc = val_acc
-                save_path = os.path.join(
-                    cfg_misc.MODEL_SAVE_PATH, f"open_set_best_model_epoch_{epoch}.pth"
-                )
-                torch.save(model.state_dict(), save_path)
-                print(f"[INFO] Saved best open-set model to {save_path}")
-
-            if cfg_misc.SAVE_MODEL and (epoch % cfg_t.SAVE_INTERVAL == 0):
-                save_path = os.path.join(
-                    cfg_misc.MODEL_SAVE_PATH, f"open_set_model_epoch_{epoch}.pth"
-                )
-                torch.save(model.state_dict(), save_path)
-                print(f"[INFO] Saved open-set checkpoint to {save_path}")
-
-            if epoch == 1 or epoch % open_set_eval_interval == 0:
-                open_metrics = evaluate_open_set_binary(
-                    model=model,
-                    val_loader=val_loader,
-                    open_test_loader=open_set_test_loader,
-                    device=device,
-                    known_quantile=cfg_t.OPEN_SET_THRESHOLD_QUANTILE,
-                )
-                print(
-                    f"[OpenSet][Monitor][Epoch {epoch}] "
-                    f"DistThr: {open_metrics['distance_threshold']:.6f} | "
-                    f"ScoreThr: {open_metrics['score_threshold']:.6f} | "
-                    f"OpenSetAcc(61): {open_metrics['open_set_acc']:.4f} | "
-                    f"OpenSetMacroF1(61): {open_metrics['open_set_macro_f1']:.4f} | "
-                    f"Acc: {open_metrics['acc']:.4f} | "
-                    f"Precision: {open_metrics['precision']:.4f} | "
-                    f"Recall: {open_metrics['recall']:.4f} | "
-                    f"F1: {open_metrics['f1']:.4f} | "
-                    f"AUROC: {open_metrics['auroc']:.4f} | "
-                    f"FPR(unknown->known): {open_metrics['fpr_unknown_as_known']:.4f}"
-                )
-                print(
-                    f"[OpenSet][Monitor][Epoch {epoch}] "
-                    f"PredUnknown(-1) Count: {(open_metrics['open_set_labels'] == -1).sum().item()} / {open_metrics['open_set_labels'].numel()}"
-                )
-                print(f"[OpenSet][Monitor][Epoch {epoch}] UnknownClassId: {open_metrics['unknown_class_id']}")
-                logging.info(
-                    f"[OpenSet][Monitor][Epoch {epoch}] "
-                    f"DistThr: {open_metrics['distance_threshold']:.6f} | "
-                    f"ScoreThr: {open_metrics['score_threshold']:.6f} | "
-                    f"OpenSetAcc(61): {open_metrics['open_set_acc']:.4f} | "
-                    f"OpenSetMacroF1(61): {open_metrics['open_set_macro_f1']:.4f} | "
-                    f"Acc: {open_metrics['acc']:.4f} | "
-                    f"Precision: {open_metrics['precision']:.4f} | "
-                    f"Recall: {open_metrics['recall']:.4f} | "
-                    f"F1: {open_metrics['f1']:.4f} | "
-                    f"AUROC: {open_metrics['auroc']:.4f} | "
-                    f"FPR(unknown->known): {open_metrics['fpr_unknown_as_known']:.4f}"
-                )
-                logging.info(
-                    f"[OpenSet][Monitor][Epoch {epoch}] ConfusionMatrix: {open_metrics['confusion_matrix']}"
-                )
-                logging.info(
-                    f"[OpenSet][Monitor][Epoch {epoch}] PredUnknown(-1) Count: "
-                    f"{(open_metrics['open_set_labels'] == -1).sum().item()} / {open_metrics['open_set_labels'].numel()}"
-                )
-                logging.info(f"[OpenSet][Monitor][Epoch {epoch}] UnknownClassId: {open_metrics['unknown_class_id']}")
-
-        known_test_loss, known_test_acc, known_test_f1 = evaluate(model, test_loader, criterion, device)
-        known_test_open_metrics = evaluate_known_test_open_set(
-            model=model,
-            val_loader=val_loader,
-            known_test_loader=test_loader,
-            device=device,
-            known_quantile=cfg_t.OPEN_SET_THRESHOLD_QUANTILE,
-        )
-        open_metrics = evaluate_open_set_binary(
-            model=model,
-            val_loader=val_loader,
-            open_test_loader=open_set_test_loader,
-            device=device,
-            known_quantile=cfg_t.OPEN_SET_THRESHOLD_QUANTILE,
-        )
-
-        print(
-            f"[OpenSet][Known-Test ClosedSet] Loss: {known_test_loss:.4f} | "
-            f"Acc: {known_test_acc:.4f} | Macro F1: {known_test_f1:.4f}"
-        )
-        print(
-            f"[OpenSet][Known-Test OpenSet] "
-            f"DistThr: {known_test_open_metrics['distance_threshold']:.6f} | "
-            f"ScoreThr: {known_test_open_metrics['score_threshold']:.6f} | "
-            f"Acc: {known_test_open_metrics['open_set_acc']:.4f} | "
-            f"Macro F1: {known_test_open_metrics['open_set_macro_f1']:.4f} | "
-            f"RejectedKnown: {known_test_open_metrics['rejected_known_count']} / {known_test_open_metrics['num_known_test_samples']} | "
-            f"UnknownClassId: {known_test_open_metrics['unknown_class_id']}"
-        )
-        print(
-            "[OpenSet][Known-vs-Unknown] "
-            f"DistThr: {open_metrics['distance_threshold']:.6f} | "
-            f"ScoreThr: {open_metrics['score_threshold']:.6f} | "
-            f"OpenSetAcc(61): {open_metrics['open_set_acc']:.4f} | "
-            f"OpenSetMacroF1(61): {open_metrics['open_set_macro_f1']:.4f} | "
-            f"Acc: {open_metrics['acc']:.4f} | "
-            f"Precision: {open_metrics['precision']:.4f} | "
-            f"Recall: {open_metrics['recall']:.4f} | "
-            f"F1: {open_metrics['f1']:.4f} | "
-            f"AUROC: {open_metrics['auroc']:.4f} | "
-            f"FPR(unknown->known): {open_metrics['fpr_unknown_as_known']:.4f}"
-        )
-        print(
-            f"[OpenSet][OpenSetLabels] PredUnknown(-1) Count: "
-            f"{(open_metrics['open_set_labels'] == -1).sum().item()} / {open_metrics['open_set_labels'].numel()}"
-        )
-        print(f"[OpenSet][UnknownClassId] {open_metrics['unknown_class_id']}")
-        print(f"[OpenSet][ConfusionMatrixBinary][[known,unknown],[known,unknown]]: {open_metrics['confusion_matrix']}")
-
-        logging.info(f"[OpenSet] Known classes: {open_set_meta['known_class_ids']}")
-        logging.info(f"[OpenSet] Unknown classes: {open_set_meta['unknown_class_ids']}")
-        logging.info(
-            f"[OpenSet][Known-Test ClosedSet] Loss: {known_test_loss:.4f} | "
-            f"Acc: {known_test_acc:.4f} | Macro F1: {known_test_f1:.4f}"
-        )
-        logging.info(
-            f"[OpenSet][Known-Test OpenSet] "
-            f"DistThr: {known_test_open_metrics['distance_threshold']:.6f} | "
-            f"ScoreThr: {known_test_open_metrics['score_threshold']:.6f} | "
-            f"Acc: {known_test_open_metrics['open_set_acc']:.4f} | "
-            f"Macro F1: {known_test_open_metrics['open_set_macro_f1']:.4f} | "
-            f"RejectedKnown: {known_test_open_metrics['rejected_known_count']} / {known_test_open_metrics['num_known_test_samples']} | "
-            f"UnknownClassId: {known_test_open_metrics['unknown_class_id']}"
-        )
-        logging.info(
-            "[OpenSet][Known-vs-Unknown] "
-            f"DistThr: {open_metrics['distance_threshold']:.6f} | "
-            f"ScoreThr: {open_metrics['score_threshold']:.6f} | "
-            f"OpenSetAcc(61): {open_metrics['open_set_acc']:.4f} | "
-            f"OpenSetMacroF1(61): {open_metrics['open_set_macro_f1']:.4f} | "
-            f"Acc: {open_metrics['acc']:.4f} | "
-            f"Precision: {open_metrics['precision']:.4f} | "
-            f"Recall: {open_metrics['recall']:.4f} | "
-            f"F1: {open_metrics['f1']:.4f} | "
-            f"AUROC: {open_metrics['auroc']:.4f} | "
-            f"FPR(unknown->known): {open_metrics['fpr_unknown_as_known']:.4f}"
-        )
-        logging.info(
-            f"[OpenSet][ConfusionMatrixBinary][[known,unknown],[known,unknown]]: {open_metrics['confusion_matrix']}"
-        )
-        logging.info(
-            f"[OpenSet][OpenSetLabels] PredUnknown(-1) Count: "
-            f"{(open_metrics['open_set_labels'] == -1).sum().item()} / {open_metrics['open_set_labels'].numel()}"
-        )
-        logging.info(f"[OpenSet][UnknownClassId] {open_metrics['unknown_class_id']}")
     elif cfg_t.TASK == 'mvm':
         cfg_t = Config.training
         cfg_p = Config.pretrain  # 确保你有 cfg_p.MVM_EPOCHS, cfg_p.MVM_MASK_RATIO
@@ -1497,14 +832,10 @@ def main():
             torch.save(model.state_dict(), save_path)
             print(f"[INFO] Saved MVM pretrained model to {save_path}")
     elif cfg_t.TASK == 'mvm_v4':
+        # model.load_state_dict(torch.load("saved_models/mvm_v4_mawi_pretrained_model_1.pth", map_location=device))
         run_mvm_v4_pretrain(model, train_loader, device)
     elif cfg_t.TASK == 'loss_eval':
-        load_model_state_compat(
-            model,
-            "/root/table_transformer/saved_models/mvm_v4_abat_pretrained_model_1.pth",
-            device,
-            strict=False,
-        )
+        model.load_state_dict(torch.load("/root/table_transformer/saved_models/mvm_v4_abat_pretrained_model_1.pth", map_location=device))
         mean_feature_loss = collect_per_feature_recon_loss(
             model,
             train_loader,
@@ -1655,12 +986,7 @@ def main():
         from manifold_analysis import run_manifold_analysis_single_model
         
         # 加载模型
-        load_model_state_compat(
-            model,
-            "/root/table_transformer/saved_models/mvm_v4_mawi_pretrained_model_1.pth",
-            device,
-            strict=False,
-        )
+        model.load_state_dict(torch.load("/root/table_transformer/saved_models/mvm_v4_pretrained_model_5.pth", map_location=device))
         
         # 运行分析
         metrics = run_manifold_analysis_single_model(
@@ -1668,9 +994,221 @@ def main():
             dataloader=test_loader,
             device=device,
             feature_names=cfg_d.FEATURE_COLUMNS,
-            feature_selected=Config.pretrain.MVM_FEATURE_IDX,
             save_dir='./manifold_analysis',
             num_batches=20
         )
+    elif cfg_t.TASK == 'extract_emb':
+        train_loader, val_loader, test_loader, num_classes = build_dataloaders_npy()
+        
+        # 加载训练好的模型
+        model_path = '/root/table_transformer/saved_models/final_model/mvm_v4_pretrained_model_5.pth'
+        checkpoint = torch.load(model_path, map_location=device)
+        
+        # 过滤掉mlp_开头的参数（如果存在）
+        filtered_state_dict = {
+            k: v for k, v in checkpoint.items() 
+            if not k.startswith("mlp_")
+        }
+        model.load_state_dict(filtered_state_dict, strict=False)
+        print(f"[INFO] Loaded model from {model_path}")
+        
+        # 提取嵌入
+        extract_and_save_embeddings(
+            model=model,
+            train_loader=train_loader,
+            val_loader=val_loader,
+            test_loader=test_loader,
+            device=device,
+            save_path=cfg_t.EMBEDDING_SAVE_PATH,
+            dataset_name=cfg_d.dataset_name
+        )
+
+
+def extract_and_save_embeddings(model, train_loader, val_loader, test_loader, device, save_path, dataset_name, sample_ratio=0.05):
+    """
+    流式提取encoder嵌入并保存到单个npz文件
+    对每个标签采样指定比例的数据
+    """
+    import numpy as np
+    from tqdm import tqdm
+    from collections import defaultdict
+    
+    model.eval()
+    
+    # 获取标签映射
+    from config import Config
+    label_map = Config.dataset.APP_LABEL_MAP
+    
+    # 创建输出目录
+    os.makedirs(save_path, exist_ok=True)
+    output_file = os.path.join(save_path, f"{dataset_name}_embeddings.npz")
+    
+    # 获取嵌入维度（通过一次前向传播）
+    with torch.no_grad():
+        sample_x, sample_mask, _ = next(iter(train_loader))
+        sample_x = sample_x[:1].to(device)
+        sample_mask = sample_mask[:1].to(device)
+        sample_h = model.encode(sample_x, padding_mask=sample_mask)
+        _, T, F, D = sample_h.shape
+    
+    print(f"[INFO] Embedding shape per sample: [T={T}, F={F}, D={D}]")
+    print(f"[INFO] Sample ratio: {sample_ratio}")
+    
+    # 按标签收集样本索引
+    label_to_indices = defaultdict(list)
+    global_idx = 0
+    
+    # 直接从dataset的y数组获取标签，避免__getitem__的副作用
+    print("[INFO] Collecting label distribution...")
+    skipped_invalid = 0
+    for loader, name in [(train_loader, "train"), (val_loader, "val"), (test_loader, "test")]:
+        dataset = loader.dataset
+        # 处理Subset的情况
+        if hasattr(dataset, 'dataset'):
+            base_dataset = dataset.dataset
+            indices = dataset.indices
+        else:
+            base_dataset = dataset
+            indices = range(len(dataset))
+        
+        # 直接访问y数组，不通过__getitem__
+        for idx in indices:
+            label_int = int(base_dataset.y[idx])
+            if label_int < 0:
+                skipped_invalid += 1
+                global_idx += 1
+                continue
+            label_to_indices[label_int].append(global_idx)
+            global_idx += 1
+    
+    if skipped_invalid > 0:
+        print(f"[INFO] Skipped {skipped_invalid} invalid samples (label < 0)")
+    
+    # 对每个标签采样
+    selected_indices = set()
+    np.random.seed(42)  # 固定随机种子保证可重复
+    for label, indices in label_to_indices.items():
+        n_samples = max(1, int(len(indices) * sample_ratio))
+        sampled = np.random.choice(indices, size=n_samples, replace=False)
+        selected_indices.update(sampled)
+        label_name = list(label_map.keys())[list(label_map.values()).index(label)] if label in label_map.values() else f"Unknown({label})"
+        print(f"[INFO] Label {label} ({label_name}): {len(indices)} total, sampled {n_samples}")
+    
+    selected_indices = sorted(selected_indices)
+    print(f"[INFO] Total selected samples: {len(selected_indices)}")
+    
+    # 使用列表收集，定期保存到磁盘
+    chunk_size = 1000
+    chunk_idx = 0
+    all_chunk_files = []
+    
+    def save_chunk(embeddings_list, labels_list, chunk_id):
+        if len(embeddings_list) == 0:
+            return [], []
+        emb_chunk = np.concatenate(embeddings_list, axis=0)
+        label_chunk = np.concatenate(labels_list, axis=0)
+        chunk_file = os.path.join(save_path, f"{dataset_name}_chunk_{chunk_id}.npz")
+        np.savez(chunk_file, embeddings=emb_chunk, labels=label_chunk)
+        all_chunk_files.append(chunk_file)
+        print(f"[INFO] Saved chunk {chunk_id}: {emb_chunk.shape[0]} samples")
+        return [], []
+    
+    def extract_from_loader_stream(loader, name, global_offset):
+        nonlocal chunk_idx
+        embeddings_list = []
+        labels_list = []
+        total_samples = 0
+        current_idx = global_offset
+        
+        with torch.no_grad():
+            for x_batch, attn_mask, labels in tqdm(loader, desc=f"Extracting {name}"):
+                batch_size = x_batch.shape[0]
+                batch_indices = range(current_idx, current_idx + batch_size)
+                
+                # 检查哪些样本被选中
+                mask = np.array([i in selected_indices for i in batch_indices])
+                
+                if mask.any():
+                    x_batch = x_batch.to(device)
+                    attn_mask = attn_mask.to(device)
+                    
+                    # 调用encode获取嵌入 [B, T, F, D]
+                    h = model.encode(x_batch, padding_mask=attn_mask)
+                    
+                    # 移到CPU并转为numpy
+                    h_np = h.cpu().numpy()
+                    labels_np = labels.numpy()
+                    
+                    # 只保留被选中的样本
+                    h_selected = h_np[mask]
+                    labels_selected = labels_np[mask]
+                    
+                    embeddings_list.append(h_selected)
+                    labels_list.append(labels_selected)
+                    total_samples += h_selected.shape[0]
+                    
+                    # 达到chunk_size时保存
+                    current_size = sum(e.shape[0] for e in embeddings_list)
+                    if current_size >= chunk_size:
+                        embeddings_list, labels_list = save_chunk(embeddings_list, labels_list, chunk_idx)
+                        chunk_idx += 1
+                
+                current_idx += batch_size
+        
+        # 保存剩余的样本
+        if embeddings_list:
+            embeddings_list, labels_list = save_chunk(embeddings_list, labels_list, chunk_idx)
+            chunk_idx += 1
+            
+        return total_samples, current_idx
+    
+    # 流式提取三个数据集的嵌入
+    offset = 0
+    print("[INFO] Extracting embeddings from train set...")
+    train_count, offset = extract_from_loader_stream(train_loader, "train", offset)
+    
+    print("[INFO] Extracting embeddings from val set...")
+    val_count, offset = extract_from_loader_stream(val_loader, "val", offset)
+    
+    print("[INFO] Extracting embeddings from test set...")
+    test_count, _ = extract_from_loader_stream(test_loader, "test", offset)
+    
+    total_samples = train_count + val_count + test_count
+    print(f"[INFO] Processed {total_samples} samples ({train_count} train + {val_count} val + {test_count} test)")
+    print(f"[INFO] Total chunks: {len(all_chunk_files)}")
+    
+    if len(all_chunk_files) == 0:
+        print("[WARNING] No samples selected!")
+        return
+    
+    # 合并所有chunks到最终文件
+    print("[INFO] Merging chunks to final npz file...")
+    all_embeddings = []
+    all_labels = []
+    
+    for chunk_file in all_chunk_files:
+        data = np.load(chunk_file)
+        all_embeddings.append(data['embeddings'])
+        all_labels.append(data['labels'])
+        data.close()
+        os.remove(chunk_file)
+    
+    final_embeddings = np.concatenate(all_embeddings, axis=0)
+    final_labels = np.concatenate(all_labels, axis=0)
+    
+    # 保存为最终的npz文件
+    np.savez(
+        output_file,
+        embeddings=final_embeddings,
+        labels=final_labels,
+        label_map=np.array(label_map, dtype=object)
+    )
+    
+    print(f"[INFO] Saved embeddings to {output_file}")
+    print(f"[INFO] Embeddings shape: {final_embeddings.shape}")
+    print(f"[INFO] Labels shape: {final_labels.shape}")
+    print(f"[INFO] Number of classes: {len(label_map)}")
+
+
 if __name__ == "__main__":
     main()

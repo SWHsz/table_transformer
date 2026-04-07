@@ -308,7 +308,7 @@ def flow_collate_fn(batch):
     cfg_t = Config.training
     for sample in batch:
         if sample[0] is not None:  # 只有有效样本才加入
-            if cfg_t.TASK in {"cls", "attention_vis", "analysis", "open_set_tls120"}:
+            if cfg_t.TASK in {"cls", "attention_vis", "analysis", "open_set_tls120", "extract_emb"}:
                 x, label = sample
             else:
                 x = sample[0]

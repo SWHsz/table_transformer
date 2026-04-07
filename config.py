@@ -5,8 +5,8 @@ import os
 # ==========================
 class DatasetConfig:
     # 根目录，存放 pcap 和 matrix
-    dataset_name = ["iscxvpn2016", "mawi", 'tls120']
-    dataset_name = dataset_name[2]  # 选择数据集
+    dataset_name = ["iscxvpn2016", "mawi", 'tls120', 'ustctfc2016', 'ciper']
+    dataset_name = dataset_name[4]  # 选择数据集
     ROOT_DIR = f"/root/table_transformer/dataset/{dataset_name}"
     print(f"Using dataset: {dataset_name}")
     # 数据目录
@@ -69,16 +69,89 @@ class DatasetConfig:
     if dataset_name == "mawi":
         APP_LABEL_MAP = {}
         APP_TYPE_BY_DIR = {}
+    if dataset_name == "ustctfc2016":
+        APP_LABEL_MAP = {
+            "BitTorrent": 0,
+            "Cridex": 1,
+            "FTP": 2,
+            "Facetime": 3,
+            "Geodo": 4,
+            "Gmail": 5,
+            "Htbot": 6,
+            "Miuref": 7,
+            "MySQL": 8,
+            "Neris": 9,
+            "Nsis-ay": 10,
+            "Outlook": 11,
+            "SMB": 12,
+            "Shifu": 13,
+            "Skype": 14,
+            "Tinba": 15,
+            "Virut": 16,
+            "Weibo": 17,
+            "WorldOfWarcraft": 18,
+            "Zeus": 19,
+        }
+        APP_TYPE_BY_DIR = {k: k for k, v in APP_LABEL_MAP.items()}
+    if dataset_name == "ciper":
+        APP_LABEL_MAP = {
+            "adblockplus.org": 0,
+            "arin.net": 1,
+            "cloudfront.net": 2,
+            "coinbase.com": 3,
+            "cookielaw.org": 4,
+            "ctfassets.net": 5,
+            "doubleclick.net": 6,
+            "flipboard.com": 7,
+            "garmin.com": 8,
+            "getpocket.com": 9,
+            "gmx.net": 10,
+            "google-analytics.com": 11,
+            "google.com": 12,
+            "googleapis.com": 13,
+            "googletagmanager.com": 14,
+            "gstatic.com": 15,
+            "hotjar.com": 16,
+            "hs-scripts.com": 17,
+            "hsadspixel.net": 18,
+            "hubspot.com": 19,
+            "joinhoney.com": 20,
+            "like-video.com": 21,
+            "logitech.com": 22,
+            "mozilla.net": 23,
+            "naver.com": 24,
+            "onetrust.com": 25,
+            "qualified.com": 26,
+            "robinhood.com": 27,
+            "segment.com": 28,
+            "sharethis.com": 29,
+            "steamstatic.com": 30,
+            "trustarc.com": 31,
+            "twitter.com": 32,
+            "typekit.net": 33,
+            "ubuntu.com": 34,
+            "waze.com": 35,
+            "web.de": 36,
+            "wistia.com": 37,
+            "xnxx-cdn.com": 38,
+            "yahoo.co.jp": 39,
+            "yimg.jp": 40,
+        }
+        APP_TYPE_BY_DIR = {k: k for k, v in APP_LABEL_MAP.items()}
+
 
 class TrainingConfig:
-    TASK = "cls"  
+    TASK = "extract_emb"  # 可选: "cls", "mvm", "mvm_v4", "analysis", "attention_vis", "extract_emb"
     BATCH_SIZE = 16
+    
+    # 嵌入提取配置
+    EMBEDDING_SAVE_PATH = "embeddings"
 
     NUM_WORKERS = 8
     
     LEARNING_RATE = 1e-4
     
-    EPOCHS = 100
+    EPOCHS = 200
     
     USE_CUDA = True
     
@@ -106,13 +179,15 @@ class ModelConfig:
     NUM_FEATURES = len(DatasetConfig.FEATURE_COLUMNS)
     
     D_MODEL = 384  
-    FSU_PRIOR_PATH = ""
+    # 预计算 field-type prior；为空字符串时回退到随机初始化方案一
+    FSU_PRIOR_PATH = "saved_models/fsu_priors/all-MiniLM-L6-v2.pt"
+    # 可选: "frozen" / "finetune" / "residual"
     FSU_PRIOR_MODE = "residual"
     
     N_HEAD = 8  
     N_LAYERS = 4  
     
-    if DatasetConfig.dataset_name == "iscxvpn2016" or DatasetConfig.dataset_name == "tls120":
+    if DatasetConfig.dataset_name in ["iscxvpn2016", "tls120", "ustctfc2016", "ciper"]:
         NUM_CLASSES = len(DatasetConfig.APP_LABEL_MAP)
     else:
         NUM_CLASSES = 0  # 无监督任务

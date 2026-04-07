@@ -174,8 +174,8 @@ def process_all_pcap_files(input_dir, output_root_dir):
 
 
 if __name__ == "__main__":
-    dataset_name = "ustctfc2016"
-    input_dir = "/root/table_transformer/dataset/tls120/pcap"  # pcap 文件所在的目录
-    output_root_dir = "/root/table_transformer/dataset/tls120/matrix"  # 输出根目录
+    dataset_name = "ciper"
+    input_dir = "/root/table_transformer/dataset/ciper/pcap"  # pcap 文件所在的目录
+    output_root_dir = "/root/table_transformer/dataset/ciper/matrix"  # 输出根目录
 
     process_all_pcap_files(input_dir, output_root_dir)
