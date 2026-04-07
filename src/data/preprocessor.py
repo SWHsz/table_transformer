@@ -1,52 +1,41 @@
+"""
+数据预处理模块
+
+提供数据预处理和归一化功能：
+- normalize_mvm_features_inplace: MVM 特征归一化
+- preprocess_to_npy: 将数据集预处理并保存为 NPY
+- build_pretrain_dataset_npy: 构建预训练数据集
+"""
+
 import os
 import glob
+from pathlib import Path
+from typing import List, Optional
 import numpy as np
 import pandas as pd
 import torch
-from torch.utils.data import Dataset, DataLoader
-from config import Config
-from utils.dataset import parse_cell_value
-from utils.dataset import (
-    ISCXVPN_FlowMatrixDataset,
-    load_flow_csv_as_matrix
-)
-from utils.unsupervised_dataset import (UnsupervisedFlowMatrixDataset, load_flow_csv_as_matrix)
-import os
-PAD_VALUE=-1
-dataset_name = Config.dataset.dataset_name
-cfg_d = Config.dataset
-# print(f"CFG_D: {cfg_d.__dict__}")
-dataset = ISCXVPN_FlowMatrixDataset(
-    root_dir=cfg_d.MATRIX_DIR,
-    x=cfg_d.X,
-    y=cfg_d.Y,
-    z=cfg_d.Z,
-    feature_cols=cfg_d.FEATURE_COLUMNS,
-    app_type_by_dir=cfg_d.APP_TYPE_BY_DIR,
-    app_label_map=cfg_d.APP_LABEL_MAP,
-    cache_in_memory=True,
-)
 
-# dataset = UnsupervisedFlowMatrixDataset(
-#     root_dir=cfg_d.MATRIX_DIR,
-#     x=cfg_d.X,
-#     y=cfg_d.Y,
-#     z=cfg_d.Z,
-#     feature_cols=cfg_d.FEATURE_COLUMNS,
-#     cache_in_memory=True,
-# )
+from src.config import Config, FEATURE_COLUMNS
+from .loader import parse_cell_value, load_flow_csv_as_matrix, load_flow_csv_as_matrix_mvm, PAD_VALUE
 
-def normalize_mvm_features_inplace(X: np.ndarray,
-                                   M: np.ndarray,
-                                   feature_cols: list[str],
-                                   pad_value: float = -1.0):
+
+def normalize_mvm_features_inplace(
+    X: np.ndarray,
+    M: np.ndarray,
+    feature_cols: List[str],
+    pad_value: float = -1.0
+):
     """
-    对 MVM 相关特征做“协议语义”的归一化（in-place 修改 X）：
+    对 MVM 相关特征做"协议语义"的归一化（in-place 修改 X）：
       - 只处理 MVM_FEATURES 中的列
       - 只在 M=True 的时间步上归一化，pad 位置保持 pad_value
       - 每个流内的数据独立归一化
-    X: [N, T, F]
-    M: [N, T]  True=有效，False=pad
+      
+    Args:
+        X: [N, T, F] 输入特征
+        M: [N, T] 有效位置掩码，True=有效，False=pad
+        feature_cols: 特征列名列表
+        pad_value: 填充值
     """
     print(X.shape)
     N, T, F = X.shape
@@ -166,58 +155,27 @@ def normalize_mvm_features_inplace(X: np.ndarray,
             j = feature_cols.index(name)
             X[..., j][~valid_mask] = 0.0
 
-def load_flow_csv_as_matrix_mvm(
-    csv_path,
-    x, y, z,
-    feature_cols=None,
-    pad_value=PAD_VALUE
+
+def preprocess_to_npy(
+    dataset,
+    out_x: str = None,
+    out_y: str = None
 ):
     """
-    从一个 flow CSV 读取数据，解析为 float，并按固定长度 T = x+y+z 分组：
-    - 每 T 行组成一个 group
-    - 最后一个 group 不足 T 则 PAD
-    返回形状 [G, T, F] 的 numpy 数组
+    将数据集预处理并保存为 NPY 文件
+    
+    Args:
+        dataset: 数据集对象（如 ISCXVPN_FlowMatrixDataset）
+        out_x: X 输出路径
+        out_y: Y 输出路径
     """
-
-    feature_cols = feature_cols or Config.dataset.FEATURE_COLUMNS
-    T = x + y + z
-
-    df = pd.read_csv(csv_path)
-
-    # 1) 缺列补 PAD
-    for col in feature_cols:
-        if col not in df.columns:
-            df[col] = "[PAD]"
-
-    # 固定列顺序
-    df = df[feature_cols]
-
-    # 2) 单元格解析
-    for col in feature_cols:
-        df[col] = df[col].apply(parse_cell_value)
-
-    # NaN/inf 处理
-    arr = df.to_numpy(dtype=np.float32)
-    arr = np.nan_to_num(arr, nan=pad_value, posinf=pad_value, neginf=pad_value)
-
-    L, F = arr.shape
-    num_groups = (L + T - 1) // T  # ceil(L / T)
-
-    # 3) 创建输出矩阵 (G, T, F)
-    out = np.full((num_groups, T, F), pad_value, dtype=np.float32)
-
-    # 4) 复制到每个 group
-    for i in range(num_groups):
-        start = i * T
-        end = min((i + 1) * T, L)
-        length = end - start
-        out[i, :length, :] = arr[start:end, :]
-
-    return out
-def preprocess_to_npy(dataset, out_x=f"./dataset/{dataset_name}/npy/flows_X.npy", out_y=f"./dataset/{dataset_name}/npy/flows_y.npy"):
     cfg_d = Config.dataset
-
-
+    dataset_name = cfg_d.dataset_name
+    
+    if out_x is None:
+        out_x = f"./dataset/{dataset_name}/npy/flows_X.npy"
+    if out_y is None:
+        out_y = f"./dataset/{dataset_name}/npy/flows_y.npy"
 
     X = []
     Y = []
@@ -230,13 +188,13 @@ def preprocess_to_npy(dataset, out_x=f"./dataset/{dataset_name}/npy/flows_X.npy"
             feature_cols=cfg_d.FEATURE_COLUMNS,
         )
         T = cfg_d.X + cfg_d.Y + cfg_d.Z
-        PAD_VALUE = -1.0
+        PAD_VALUE_LOCAL = -1.0
         if mat is None:
             print(f"Skipping {csv_path} because its length {mat.shape[0] if mat is not None else 'None'} is less than {T}")
             return None
         elif mat.shape[0] < T:
             # padding到 T
-            mat_padded = np.full((T, mat.shape[1]), PAD_VALUE, dtype=np.float32)
+            mat_padded = np.full((T, mat.shape[1]), PAD_VALUE_LOCAL, dtype=np.float32)
             mat_padded[:mat.shape[0], :] = mat
             mat = mat_padded
 
@@ -244,9 +202,7 @@ def preprocess_to_npy(dataset, out_x=f"./dataset/{dataset_name}/npy/flows_X.npy"
         mat = np.array(mat, dtype=np.float32)
 
         # 获取有效的时间步标记
-        valid_mask = mat != PAD_VALUE
-
-        # 归一化
+        valid_mask = mat != PAD_VALUE_LOCAL
 
         X.append(mat)
         Y.append(label)
@@ -264,23 +220,51 @@ def preprocess_to_npy(dataset, out_x=f"./dataset/{dataset_name}/npy/flows_X.npy"
     np.save(out_y, Y)
 
     print(f"[OK] Saved: {out_x}, {out_y}")
+
+
 def build_pretrain_dataset_npy(
-    dataset, 
-    root_dir=f"./dataset/{dataset_name}/matrix",
-    x=Config.dataset.X, y=Config.dataset.Y, z=Config.dataset.Z,
-    feature_cols=None,
-    pad_value=0.0,
-    out_x_path=f"./dataset/{dataset_name}/npy/X_mvm.npy",
-    out_m_path=f"./dataset/{dataset_name}/npy/M_mvm.npy",
+    dataset = None,
+    root_dir: str = None,
+    x: int = None,
+    y: int = None,
+    z: int = None,
+    feature_cols: Optional[List[str]] = None,
+    pad_value: float = 0.0,
+    out_x_path: str = None,
+    out_m_path: str = None,
 ):
     """
     从 root_dir 下递归读取所有 csv，构造大矩阵并保存：
     - X: [N, T, F]  (预训练用输入特征，部分列已做协议归一化)
     - M: [N, T]     (padding_mask, True = 有效时间步，False = pad)
+    
+    Args:
+        dataset: 数据集对象（可选，用于获取默认参数）
+        root_dir: 数据根目录
+        x, y, z: 前/中/后包数
+        feature_cols: 特征列名列表
+        pad_value: 填充值
+        out_x_path: X 输出路径
+        out_m_path: M 输出路径
     """
-    from pathlib import Path
+    cfg_d = Config.dataset
+    dataset_name = cfg_d.dataset_name
+    
+    # 使用默认值
+    if root_dir is None:
+        root_dir = cfg_d.MATRIX_DIR
+    if x is None:
+        x = cfg_d.X
+    if y is None:
+        y = cfg_d.Y
+    if z is None:
+        z = cfg_d.Z
+    if out_x_path is None:
+        out_x_path = f"./dataset/{dataset_name}/npy/X_mvm.npy"
+    if out_m_path is None:
+        out_m_path = f"./dataset/{dataset_name}/npy/M_mvm.npy"
 
-    feature_cols = feature_cols or Config.dataset.FEATURE_COLUMNS
+    feature_cols = feature_cols or FEATURE_COLUMNS
     T = x + y + z
 
     pattern = os.path.join(root_dir, "**", "*.csv")
@@ -337,8 +321,3 @@ def build_pretrain_dataset_npy(
 
     print(f"已保存: {out_x_path}")
     print(f"已保存: {out_m_path}")
-
-
-if __name__ == "__main__":
-    preprocess_to_npy(dataset)
-    # build_pretrain_dataset_npy(dataset)

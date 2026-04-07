@@ -1,6 +1,21 @@
 """
-Attention Visualization Analysis for FlowSem-MAE
-用于可视化 Time-axis 和 FSU-axis 的 attention weights
+Attention 权重分析和可视化模块
+
+用于可视化 Time-axis 和 FSU-axis 的 attention weights，
+分析模型的注意力模式。
+
+主要功能：
+- 提取模型的 attention weights
+- 可视化 Time-axis attention（包间依赖）
+- 可视化 FSU-axis attention（字段内关系）
+- 统计分析 attention patterns
+
+使用方法：
+    from src.analysis.attention import AttentionVisualizer, run_attention_analysis
+    
+    visualizer = AttentionVisualizer(model, device, feature_names)
+    stats = visualizer.analyze_attention_statistics(dataloader)
+    visualizer.plot_aggregated_attention(stats)
 """
 
 import torch
@@ -15,6 +30,8 @@ import os
 class AxialAttentionLayerWithWeights(nn.Module):
     """
     修改版的 AxialAttentionLayer，可以返回 attention weights
+    
+    用于在推理时捕获 attention weights 进行分析。
     """
     def __init__(
         self,
@@ -119,6 +136,15 @@ class AxialAttentionLayerWithWeights(nn.Module):
 class AttentionVisualizer:
     """
     Attention可视化分析器
+    
+    通过注册 forward hooks 捕获模型的 attention weights，
+    并提供多种可视化方法。
+    
+    Attributes:
+        model: FlowTransformer2DPerFeature 模型
+        device: 计算设备
+        feature_names: FSU特征名称列表
+        attention_weights: 存储的 attention weights
     """
     def __init__(
         self, 
@@ -446,7 +472,6 @@ class AttentionVisualizer:
         
         # Time attention
         if 'avg_time_attn' in stats:
-            print(attn)
             ax = axes[0]
             attn = stats['avg_time_attn']
             sns.heatmap(
@@ -501,6 +526,9 @@ def run_attention_analysis(
         feature_names: FSU名称列表
         save_dir: 保存目录
         num_batches: 分析的batch数量
+        
+    Returns:
+        stats: 包含平均attention统计的字典
     """
     os.makedirs(save_dir, exist_ok=True)
     
@@ -545,55 +573,3 @@ def run_attention_analysis(
     print("=" * 60)
     
     return stats
-
-
-# ============ 在 main.py 中添加的代码 ============
-
-def add_attention_analysis_task():
-    """
-    在 main.py 的 task 分支中添加以下代码:
-    
-    elif cfg_t.TASK == 'attention_vis':
-        from attention_visualizer import run_attention_analysis
-        
-        # 加载预训练模型
-        model.load_state_dict(torch.load(
-            "path/to/your/model.pth", 
-            map_location=device
-        ))
-        
-        # 定义FSU名称（根据你的FEATURE_COLUMNS）
-        feature_names = cfg_d.FEATURE_COLUMNS  # 或手动定义
-        
-        # 运行分析
-        stats = run_attention_analysis(
-            model=model,
-            test_loader=test_loader,
-            device=device,
-            feature_names=feature_names,
-            save_dir='./attention_analysis',
-            num_batches=20
-        )
-        
-        # 打印关键发现
-        print("\n=== Key Findings ===")
-        if 'avg_time_attn' in stats:
-            time_attn = stats['avg_time_attn']
-            # 找出最强的时间依赖
-            np.fill_diagonal(time_attn, 0)  # 排除自注意力
-            max_idx = np.unravel_index(np.argmax(time_attn), time_attn.shape)
-            print(f"Strongest time dependency: Packet {max_idx[0]} -> Packet {max_idx[1]}")
-        
-        if 'avg_fsu_attn' in stats:
-            fsu_attn = stats['avg_fsu_attn']
-            np.fill_diagonal(fsu_attn, 0)
-            max_idx = np.unravel_index(np.argmax(fsu_attn), fsu_attn.shape)
-            print(f"Strongest FSU dependency: {feature_names[max_idx[0]]} -> {feature_names[max_idx[1]]}")
-    """
-    pass
-
-
-if __name__ == "__main__":
-    # 测试代码
-    print("Attention Visualizer module loaded successfully.")
-    print("To use, import run_attention_analysis and call it with your model and dataloader.")

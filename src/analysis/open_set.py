@@ -1,13 +1,28 @@
+"""
+开集识别（Open-Set Recognition）分析模块
+
+提供基于以下方法的开集检测功能：
+1. 基于距离的标准（到类别均值的马氏距离）
+2. 基于分数的标准（能量分数）
+3. 混合标准（距离 OR 分数触发未知）
+
+主要用途：
+- 训练阶段拟合已知类别的分布
+- 校准阈值（使用验证集或少量未知样本）
+- 预测开集标签（已知类别或未知）
+"""
+
 import torch
 from typing import Optional, Dict, Tuple
 
 
 class OpenSetDetector:
     """
-    Open-set detector based on:
-    1) Distance-based criterion (Mahalanobis to class means)
-    2) Score-based criterion (energy score)
-    3) Hybrid criterion (distance OR score trigger unknown)
+    开集检测器，支持多种检测策略：
+    
+    1. 基于距离的检测：计算样本到各类别均值的马氏距离
+    2. 基于能量分数的检测：使用 softmax 输出的能量分数
+    3. 混合检测：结合距离和能量分数
     """
 
     def __init__(
@@ -16,6 +31,14 @@ class OpenSetDetector:
         device: Optional[torch.device] = None,
         covariance_eps: float = 1e-4,
     ):
+        """
+        初始化开集检测器。
+        
+        Args:
+            num_classes: 已知类别数量
+            device: 计算设备（CPU/GPU）
+            covariance_eps: 协方差矩阵正则化参数
+        """
         self.num_classes = num_classes
         self.device = device
         self.covariance_eps = covariance_eps
@@ -27,13 +50,19 @@ class OpenSetDetector:
         self.score_threshold: Optional[float] = None
 
     def _to_device(self, x: torch.Tensor) -> torch.Tensor:
+        """将张量移动到指定设备。"""
         return x.to(self.device) if self.device is not None else x
 
     def fit_known(self, known_embeddings: torch.Tensor, known_labels: torch.Tensor) -> None:
         """
-        Fit class means and shared covariance inverse from known samples.
-        known_embeddings: [N, D]
-        known_labels: [N], values in [0, num_classes-1]
+        从已知样本中拟合类别均值和共享协方差矩阵的逆。
+        
+        Args:
+            known_embeddings: 已知样本的嵌入向量 [N, D]
+            known_labels: 已知样本的标签 [N]，取值范围 [0, num_classes-1]
+            
+        Raises:
+            ValueError: 如果某个类别没有样本
         """
         emb = self._to_device(known_embeddings).float()
         y = self._to_device(known_labels).long()
@@ -62,9 +91,17 @@ class OpenSetDetector:
 
     def mahalanobis_min_distance(self, embeddings: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
         """
-        Compute Mahalanobis distance to each class mean and return:
-        min_distance: [B]
-        nearest_class: [B]
+        计算到每个类别均值的马氏距离，返回最小距离和最近的类别。
+        
+        Args:
+            embeddings: 输入嵌入向量 [B, D]
+            
+        Returns:
+            min_distance: 最小马氏距离 [B]
+            nearest_class: 最近的类别索引 [B]
+            
+        Raises:
+            RuntimeError: 如果检测器尚未拟合
         """
         if self.class_means is None or self.inv_cov is None:
             raise RuntimeError("Detector is not fitted. Call fit_known first.")
@@ -82,9 +119,17 @@ class OpenSetDetector:
     @staticmethod
     def energy_score(logits: torch.Tensor, temperature: float = 1.0) -> Tuple[torch.Tensor, torch.Tensor]:
         """
-        Return energy score and argmax class.
-        logits: [B, C]
-        Larger energy => more likely unknown.
+        计算能量分数和预测的类别。
+        
+        能量分数越大，样本越可能是未知类别。
+        
+        Args:
+            logits: 模型输出的 logits [B, C]
+            temperature: 温度参数，控制 softmax 的平滑程度
+            
+        Returns:
+            energy: 能量分数 [B]
+            pred_class: 预测的类别索引 [B]
         """
         pred_class = torch.argmax(logits, dim=1)
         energy = -temperature * torch.logsumexp(logits / temperature, dim=1)
@@ -100,14 +145,25 @@ class OpenSetDetector:
         known_quantile: float = 0.95,
     ) -> Dict[str, float]:
         """
-        Auto-select thresholds.
-
-        Case A (validation-only known):
-          - distance threshold = quantile(dist_known, known_quantile)
-          - score threshold = quantile(energy_known, known_quantile)
-
-        Case B (few unknown provided):
-          - optimize each threshold on known/unknown split by maximizing balanced accuracy.
+        自动选择阈值。
+        
+        情况 A（仅验证集已知样本）：
+          - 距离阈值 = quantile(dist_known, known_quantile)
+          - 分数阈值 = quantile(energy_known, known_quantile)
+        
+        情况 B（提供少量未知样本）：
+          - 通过最大化平衡准确率优化每个阈值
+        
+        Args:
+            val_logits: 验证集的 logits
+            val_embeddings: 验证集的嵌入向量
+            val_known_labels: 验证集的标签（可选）
+            unknown_logits: 未知样本的 logits（可选）
+            unknown_embeddings: 未知样本的嵌入向量（可选）
+            known_quantile: 已知样本的分位数阈值
+            
+        Returns:
+            包含 distance_threshold 和 score_threshold 的字典
         """
         if not (0.0 < known_quantile < 1.0):
             raise ValueError("known_quantile must be in (0, 1).")
@@ -135,13 +191,14 @@ class OpenSetDetector:
 
     @staticmethod
     def _balanced_accuracy(known_pred_unknown: torch.Tensor, unknown_pred_unknown: torch.Tensor) -> torch.Tensor:
+        """计算平衡准确率。"""
         # known_true=0, unknown_true=1
         tpr_unknown = unknown_pred_unknown.float().mean()
         tnr_known = 1.0 - known_pred_unknown.float().mean()
         return 0.5 * (tpr_unknown + tnr_known)
 
     def _optimize_distance_threshold(self, known_dist: torch.Tensor, unknown_dist: torch.Tensor) -> float:
-        # unknown if dist > threshold
+        """优化距离阈值（未知样本的距离应大于阈值）。"""
         candidates = torch.quantile(
             torch.cat([known_dist, unknown_dist], dim=0),
             torch.linspace(0.01, 0.99, 99, device=known_dist.device),
@@ -158,7 +215,7 @@ class OpenSetDetector:
         return float(best_thr.item())
 
     def _optimize_score_threshold(self, known_score: torch.Tensor, unknown_score: torch.Tensor) -> float:
-        # unknown if energy > threshold
+        """优化能量分数阈值（未知样本的能量应大于阈值）。"""
         candidates = torch.quantile(
             torch.cat([known_score, unknown_score], dim=0),
             torch.linspace(0.01, 0.99, 99, device=known_score.device),
@@ -184,12 +241,25 @@ class OpenSetDetector:
         use_score: bool = True,
     ) -> torch.Tensor:
         """
-        Output open-set labels:
-          known classes: 0..C-1
-          unknown: -1
-
-        Hybrid rule:
-          if (distance trigger) OR (score trigger): unknown
+        预测开集标签。
+        
+        输出标签：
+          - 已知类别: 0..C-1
+          - 未知: -1
+        
+        混合规则：
+          如果 (距离触发) OR (分数触发): 判定为未知
+        
+        Args:
+            logits: 模型输出的 logits [B, C]
+            embeddings: 输入嵌入向量 [B, D]
+            distance_threshold: 距离阈值（覆盖已校准的阈值）
+            score_threshold: 分数阈值（覆盖已校准的阈值）
+            use_distance: 是否使用距离标准
+            use_score: 是否使用分数标准
+            
+        Returns:
+            开集标签 [B]
         """
         if not use_distance and not use_score:
             raise ValueError("At least one of use_distance/use_score must be True.")
@@ -231,10 +301,28 @@ def detect_open_set_labels(
     device: Optional[torch.device] = None,
 ) -> Tuple[torch.Tensor, Dict[str, float], OpenSetDetector]:
     """
-    One-call helper:
-      1) fit detector with known embeddings/labels
-      2) calibrate thresholds (with or without few unknown samples)
-      3) predict open-set labels on input logits/embeddings
+    一站式开集检测辅助函数。
+    
+    执行以下步骤：
+    1. 使用已知嵌入/标签拟合检测器
+    2. 校准阈值（使用或不用未知样本）
+    3. 预测输入 logits/embeddings 的开集标签
+    
+    Args:
+        logits: 待检测样本的 logits [B, C]
+        embeddings: 待检测样本的嵌入向量 [B, D]
+        known_embeddings: 已知类别的嵌入向量 [N, D]
+        known_labels: 已知类别的标签 [N]
+        unknown_logits: 未知样本的 logits（可选）
+        unknown_embeddings: 未知样本的嵌入向量（可选）
+        known_quantile: 已知样本的分位数阈值
+        num_classes: 类别数量（自动推断）
+        device: 计算设备
+        
+    Returns:
+        labels: 开集标签 [B]
+        thresholds: 包含 distance_threshold 和 score_threshold 的字典
+        detector: 拟合好的 OpenSetDetector 实例
     """
     if num_classes is None:
         num_classes = int(known_labels.max().item()) + 1

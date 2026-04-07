@@ -1,6 +1,7 @@
 """
-Manifold Preservation Analysis for FlowSem-MAE
-验证 FSU-specific embeddings 是否保持了不同字段的流形分离
+流形分析模块 (Manifold Analysis)
+
+验证 FSU-specific embeddings 是否保持了不同字段的流形分离。
 
 实验设计：
 1. 提取 FSU-specific embeddings 和 Shared embeddings 的表征
@@ -10,6 +11,18 @@ Manifold Preservation Analysis for FlowSem-MAE
    - Intra-FSU variance: 同一FSU类型内部的方差（合理即可）
    - Manifold Separation Score: 类间距离/类内距离
 4. 对比 FSU-specific vs Shared embeddings
+
+使用方法：
+    from src.analysis.manifold import (
+        EmbeddingExtractor,
+        compute_manifold_metrics,
+        visualize_fsu_embeddings,
+        run_manifold_analysis_single_model
+    )
+    
+    metrics = run_manifold_analysis_single_model(
+        model, dataloader, device, feature_names, save_dir='./manifold_analysis'
+    )
 """
 
 import torch
@@ -23,11 +36,16 @@ from scipy.spatial.distance import cdist
 from typing import Optional, List, Dict, Tuple
 import seaborn as sns
 import os
+
 plt.rcParams['pdf.fonttype'] = 42
 
 
 class EmbeddingExtractor:
-    """提取模型的embedding层输出"""
+    """
+    提取模型的embedding层输出
+    
+    通过注册 forward hook 捕获模型 embedding 层的输出。
+    """
     
     def __init__(self, model: nn.Module, device: torch.device):
         self.model = model
@@ -60,6 +78,10 @@ class EmbeddingExtractor:
     ) -> torch.Tensor:
         """
         提取embedding
+        
+        Args:
+            dataloader: 数据加载器
+            num_batches: 使用的batch数量
         
         Returns:
             embeddings: [N, T, F, d_model] 所有样本的embeddings
@@ -126,6 +148,7 @@ def compute_manifold_metrics(
     
     Args:
         embeddings: [N, T, F, d] embeddings
+        feature_names: FSU名称列表（用于日志输出）
         
     Returns:
         metrics: 包含各种指标的字典
@@ -231,9 +254,6 @@ def visualize_fsu_embeddings(
     else:  # pca
         reducer = PCA(n_components=2, random_state=42)
         reduced = reducer.fit_transform(all_points)
-        # cumsum = np.cumsum(reducer.explained_variance_ratio_)
-        # print(f"前2维: {cumsum[1]:.1%}, 前3维: {cumsum[2]:.1%}")
-
     
     # 可视化
     fig, ax = plt.subplots(figsize=(12, 10))
@@ -255,7 +275,6 @@ def visualize_fsu_embeddings(
     
     ax.set_xlabel(f'{method.upper()} Dimension 1', fontsize=12)
     ax.set_ylabel(f'{method.upper()} Dimension 2', fontsize=12)
-    # ax.set_title(title, fontsize=14)
     
     # 图例放在右侧
     ax.legend(
@@ -282,6 +301,15 @@ def visualize_centroid_distances(
 ):
     """
     可视化FSU质心之间的距离矩阵
+    
+    Args:
+        embeddings: [N, T, F, d] embeddings
+        feature_names: FSU名称列表
+        save_path: 保存路径
+        
+    Returns:
+        fig: matplotlib figure
+        dist_matrix: 距离矩阵
     """
     centroids = compute_fsu_centroids(embeddings)  # [F, d]
     F = centroids.shape[0]
@@ -305,7 +333,6 @@ def visualize_centroid_distances(
         cbar_kws={'label': 'Euclidean Distance'}
     )
     
-    # ax.set_title('FSU Embedding Centroid Distances\n(Higher = Better Separation)', fontsize=12)
     plt.setp(ax.get_xticklabels(), rotation=45, ha='right', fontsize=9)
     plt.setp(ax.get_yticklabels(), rotation=0, fontsize=9)
     
@@ -341,6 +368,9 @@ def compare_embedding_strategies(
         feature_selected: 要分析的特征索引列表，None表示分析所有特征
         save_dir: 保存目录
         num_batches: 使用的batch数
+        
+    Returns:
+        results: 包含两种模型指标的字典
     """
     os.makedirs(save_dir, exist_ok=True)
     
@@ -461,7 +491,8 @@ def run_manifold_analysis_single_model(
         save_dir: 保存目录
         num_batches: 使用的batch数
     
-    在main.py中调用此函数
+    Returns:
+        metrics: 流形分析指标字典
     """
     os.makedirs(save_dir, exist_ok=True)
     
@@ -554,54 +585,3 @@ def run_manifold_analysis_single_model(
     print("=" * 60)
     
     return metrics
-
-
-# ============================================================
-# 在 main.py 中添加以下代码
-# ============================================================
-"""
-elif cfg_t.TASK == 'manifold_analysis':
-    from manifold_analysis import run_manifold_analysis_single_model
-    
-    # 加载训练好的模型
-    model_path = "path/to/your/trained_model.pth"
-    model.load_state_dict(torch.load(model_path, map_location=device))
-    print(f"[INFO] Loaded model from {model_path}")
-    
-    # 获取特征名称
-    feature_names = cfg_d.FEATURE_COLUMNS
-    
-    # 运行流形分析（分析选定的特征）
-    metrics = run_manifold_analysis_single_model(
-        model=model,
-        dataloader=test_loader,
-        device=device,
-        feature_names=cfg_d.FEATURE_COLUMNS,
-        feature_selected=Config.pretrain.MVM_FEATURE_IDX,  # 只分析这些特征
-        save_dir='./manifold_analysis',
-        num_batches=20
-    )
-    
-    # 或者分析所有特征
-    metrics = run_manifold_analysis_single_model(
-        model=model,
-        dataloader=test_loader,
-        device=device,
-        feature_names=cfg_d.FEATURE_COLUMNS,
-        feature_selected=None,  # 分析所有特征
-        save_dir='./manifold_analysis_all',
-        num_batches=20
-    )
-"""
-
-
-if __name__ == "__main__":
-    print("Manifold Analysis module loaded successfully.")
-    print("\nKey metrics explained:")
-    print("  - Silhouette Score: [-1, 1], measures cluster quality")
-    print("  - Calinski-Harabasz: higher = better inter/intra variance ratio")
-    print("  - Manifold Separation: inter-FSU distance / sqrt(intra-FSU variance)")
-    print("\nNew parameter:")
-    print("  - feature_selected: List[int] or None")
-    print("    If provided, only analyze embeddings for the specified feature indices")
-    print("    Example: feature_selected=[0, 2, 5] will only analyze features at index 0, 2, 5")

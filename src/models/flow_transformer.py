@@ -1,6 +1,21 @@
+"""
+Flow Transformer 模型模块
+
+实现了基于 2D 注意力机制的流式数据 Transformer 模型，用于网络流量分类和分析。
+
+主要组件:
+    - Flow2DEmbeddingPerFeature: 每个特征独立的 2D 嵌入层
+    - Flow2DEmbeddingShared: 共享权重的 2D 嵌入层
+    - AxialAttentionLayer: 轴向注意力层（时间和特征轴）
+    - FullAttentionLayer: 全注意力层
+    - FlowTransformer2DPerFeature: 主模型类
+    - FeatureImportanceAnalyzer: 特征重要性分析器
+"""
+
 import torch
 import torch.nn as nn
 import torch.nn.functional as FU
+import torch.nn.init as init
 
 
 class Flow2DEmbeddingPerFeature(nn.Module):
@@ -57,6 +72,7 @@ class Flow2DEmbeddingPerFeature(nn.Module):
         emb = val_embed + time_pos + feat_pos    # [B, T, F, d]
         return emb
 
+
 class Flow2DEmbeddingShared(nn.Module):
     """
     所有特征共用一个 Linear(1 -> d_model) 的 2D embedding:
@@ -103,6 +119,7 @@ class Flow2DEmbeddingShared(nn.Module):
         emb = val_embed + time_pos + feat_pos    # [B, T, F, d]
         return emb
 
+
 class FeedForward(nn.Module):
     """标准 Transformer FFN"""
 
@@ -121,6 +138,12 @@ class FeedForward(nn.Module):
 
 
 class AxialAttentionLayer(nn.Module):
+    """
+    轴向注意力层
+    
+    分别在时间轴和特征轴上执行自注意力计算。
+    """
+    
     def __init__(
         self,
         d_model: int,
@@ -262,11 +285,9 @@ class FullAttentionLayer(nn.Module):
         return x_out
 
 
-import torch.nn.init as init
-
 class FlowTransformer2DPerFeature(nn.Module):
     """
-    使用“每个特征一个 Linear”的 2D Flow Transformer:
+    使用"每个特征一个 Linear"的 2D Flow Transformer:
     - 输入:  X [B, T, F]
     - 输出:  logits [B, num_classes], hidden [B, mlp_hidden_dim]
     """
@@ -350,6 +371,7 @@ class FlowTransformer2DPerFeature(nn.Module):
             # 对 LayerNorm 层使用默认初始化
             nn.init.ones_(m.weight)
             nn.init.zeros_(m.bias)
+
     def encode(self, x: torch.Tensor, padding_mask: torch.Tensor | None = None):
         """
         x: [B, T, F]
@@ -373,6 +395,7 @@ class FlowTransformer2DPerFeature(nn.Module):
             raise ValueError("NaN/Inf detected after final norm")
 
         return h  # [B, T, F, D]
+
     def forward(self, x: torch.Tensor, padding_mask: torch.Tensor | None = None):
         """
         x: [B, T, F]
@@ -418,10 +441,18 @@ class FlowTransformer2DPerFeature(nn.Module):
                 raise ValueError("NaN/Inf detected in MVM prediction")
             return pred
 
+
 class FeatureImportanceAnalyzer:
     """
     特征重要性分析器
-    使用多种方法计算特征重要性，无需修改原模型
+    
+    使用多种方法计算特征重要性，无需修改原模型。
+    
+    支持的方法:
+        - 梯度重要性 (gradient, gradient_x_input)
+        - Integrated Gradients
+        - Permutation Importance
+        - Feature Ablation
     """
 
     def __init__(self, model: FlowTransformer2DPerFeature, device: str = 'cuda'):

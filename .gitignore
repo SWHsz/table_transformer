@@ -1,16 +1,40 @@
-dataset/
-saved_models/
-logs/
-.ipynb_checkpoints/
+# Python
 __pycache__/
-*.parquet
-node_modules/
-*.png
-*.json
-*.pdf
-draw_*
-fuzzy_*
-generate_*
-*.tex
-*.csv
+*.py[cod]
+*.egg-info/
+dist/
+build/
+
+# Outputs
+outputs/
+saved_models/
+embeddings/
+logs/
+tsne_results/
+manifold_analysis/
+attention_analysis/
+
+# Data
+*.npy
 *.npz
+*.parquet
+*.pcap
+*.pcapng
+
+# IDE
+.idea/
+.vscode/
+*.swp
+
+# Jupyter
+.ipynb_checkpoints/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Generated
+*.pdf
+*.png
+*.csv
+*.tex
