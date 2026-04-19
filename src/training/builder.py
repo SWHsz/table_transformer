@@ -27,7 +27,7 @@ from src.models import FlowTransformer2DPerFeature
 train_class_weight = None
 
 
-def build_model(num_classes: int, device: torch.device, task: str = None) -> FlowTransformer2DPerFeature:
+def build_model(num_classes: int, device: torch.device, task: str = None, embedding_type: str = "perfeature") -> FlowTransformer2DPerFeature:
     """
     构建 FlowTransformer2DPerFeature 模型
     
@@ -35,6 +35,7 @@ def build_model(num_classes: int, device: torch.device, task: str = None) -> Flo
         num_classes: 类别数量
         device: 计算设备
         task: 任务类型，默认为 None（从配置读取）
+        embedding_type: embedding 类型，"perfeature" 或 "shared"，默认为 "perfeature"
     
     Returns:
         model: 构建好的模型
@@ -55,6 +56,7 @@ def build_model(num_classes: int, device: torch.device, task: str = None) -> Flo
         num_layers=cfg_m.N_LAYERS,
         num_classes=num_classes,
         task=task,
+        embedding_type=embedding_type,
     )
     model.to(device)
     return model
@@ -143,10 +145,17 @@ def build_dataloaders_npy() -> Tuple[DataLoader, DataLoader, DataLoader, int]:
 
     print(f"[INFO] Train class distribution: {train_class_count}")
 
-    train_class_weight = torch.tensor(
-        [1.0 / train_class_count[i] for i in range(num_classes)],
-        dtype=torch.float32
-    )
+    # 处理缺失类别：如果某个类别在训练集中不存在，赋予一个默认小权重
+    class_weights = []
+    for i in range(num_classes):
+        if i in train_class_count:
+            class_weights.append(1.0 / train_class_count[i])
+        else:
+            # 对于缺失的类别，使用一个较小的权重（基于最小样本数的类别）
+            min_count = min(train_class_count.values()) if train_class_count else 1
+            class_weights.append(1.0 / min_count)
+    
+    train_class_weight = torch.tensor(class_weights, dtype=torch.float32)
     train_class_weight = train_class_weight / train_class_weight.sum() * num_classes
     print(f"[INFO] Train class weights: {train_class_weight.tolist()}")
 
@@ -241,10 +250,17 @@ def build_dataloaders() -> Tuple[DataLoader, DataLoader, int]:
         train_class_count[label] += 1
     print(f"[INFO] Train class distribution: {train_class_count}")
     
-    train_class_weight = torch.tensor(
-        [1.0 / train_class_count[i] for i in range(num_classes)],
-        dtype=torch.float32
-    )
+    # 处理缺失类别：如果某个类别在训练集中不存在，赋予一个默认小权重
+    class_weights = []
+    for i in range(num_classes):
+        if i in train_class_count:
+            class_weights.append(1.0 / train_class_count[i])
+        else:
+            # 对于缺失的类别，使用一个较小的权重（基于最小样本数的类别）
+            min_count = min(train_class_count.values()) if train_class_count else 1
+            class_weights.append(1.0 / min_count)
+    
+    train_class_weight = torch.tensor(class_weights, dtype=torch.float32)
     train_class_weight = train_class_weight / train_class_weight.sum() * num_classes
     print(f"[INFO] Train class weights: {train_class_weight.tolist()}")
     
@@ -289,7 +305,7 @@ def build_unlabeled_dataloader() -> Tuple[DataLoader, int]:
     return train_loader, num_classes
 
 
-def build_optimizer(model: nn.Module, lr: float = None, weight_decay: float = 1e-4) -> optim.Optimizer:
+def build_optimizer(model: nn.Module, lr: float = None, weight_decay: float = 1e-3) -> optim.Optimizer:
     """
     构建优化器
     
@@ -346,23 +362,100 @@ def build_scheduler(optimizer: optim.Optimizer, step_size: int = 50, gamma: floa
     return StepLR(optimizer, step_size=step_size, gamma=gamma)
 
 
-def build_criterion(device: torch.device, use_weight: bool = False) -> nn.Module:
+class FocalLoss(nn.Module):
+    """
+    Focal Loss for addressing class imbalance
+    
+    Reference:
+        Lin, T. Y., Goyal, P., Girshick, R., He, K., & Dollár, P. (2017).
+        Focal loss for dense object detection. ICCV.
+    
+    修正说明:
+        - alpha可以是标量（全局）或张量（每个类别的权重）
+        - 当alpha为张量时，根据目标类别索引选择对应的alpha值
+        - gamma控制难易样本的聚焦程度
+    """
+    def __init__(self, alpha = 1.0, gamma: float = 2.0, weight: torch.Tensor = None, reduction: str = 'mean'):
+        super(FocalLoss, self).__init__()
+        self.alpha = alpha  # 可以是float或torch.Tensor
+        self.gamma = gamma
+        self.weight = weight
+        self.reduction = reduction
+        self.ce = nn.CrossEntropyLoss(weight=weight, reduction='none')
+    
+    def forward(self, inputs: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
+        """
+        Args:
+            inputs: [N, C] - 模型输出logits
+            targets: [N] - 真实标签
+        
+        Returns:
+            loss: scalar
+        """
+        # 计算交叉熵损失
+        ce_loss = self.ce(inputs, targets)
+        
+        # 计算预测概率 (pt)
+        pt = torch.exp(-ce_loss)
+        
+        # 计算focal权重 (1 - pt)^gamma
+        focal_weight = (1 - pt) ** self.gamma
+        
+        # 计算基础focal loss
+        focal_loss = focal_weight * ce_loss
+        
+        # 应用alpha（类别权重）
+        if isinstance(self.alpha, torch.Tensor):
+            # alpha是类别权重张量，根据targets选择对应的alpha
+            alpha_t = self.alpha[targets]
+            focal_loss = alpha_t * focal_loss
+        else:
+            # alpha是标量，全局乘数
+            focal_loss = self.alpha * focal_loss
+        
+        if self.reduction == 'mean':
+            return focal_loss.mean()
+        elif self.reduction == 'sum':
+            return focal_loss.sum()
+        else:
+            return focal_loss
+
+
+def build_criterion(device: torch.device, use_weight: bool = False, use_focal: bool = False, focal_alpha: float = 1.0, focal_gamma: float = 2.0, use_inverse_freq_alpha: bool = True) -> nn.Module:
     """
     构建损失函数
     
     Args:
         device: 计算设备
-        use_weight: 是否使用类别权重
+        use_weight: 是否使用类别权重（用于CrossEntropy）
+        use_focal: 是否使用Focal Loss
+        focal_alpha: Focal Loss的基础alpha参数（当use_inverse_freq_alpha=False时使用）
+        focal_gamma: Focal Loss的gamma参数
+        use_inverse_freq_alpha: 是否使用逆频率作为Focal Loss的alpha（推荐用于类别不平衡）
     
     Returns:
         criterion: 损失函数
     """
     global train_class_weight
     
-    if use_weight and train_class_weight is not None:
-        return nn.CrossEntropyLoss(weight=train_class_weight.to(device))
+    weight = train_class_weight.to(device) if use_weight and train_class_weight is not None else None
+    
+    if use_focal:
+        if use_inverse_freq_alpha and train_class_weight is not None:
+            # 使用逆频率作为alpha，让少数类有更高的权重
+            # train_class_weight已经是逆频率归一化后的，可以直接使用
+            alpha = train_class_weight.to(device)
+            print(f"[INFO] Using Focal Loss with inverse-frequency alpha (gamma={focal_gamma})")
+            print(f"[INFO] Alpha values (first 5 classes): {alpha[:5].tolist()}")
+        else:
+            alpha = focal_alpha
+            print(f"[INFO] Using Focal Loss (alpha={focal_alpha}, gamma={focal_gamma})")
+        return FocalLoss(alpha=alpha, gamma=focal_gamma, weight=None)  # Focal Loss中不使用weight，改用alpha
     else:
-        return nn.CrossEntropyLoss()
+        if weight is not None:
+            return nn.CrossEntropyLoss(weight=weight)
+        else:
+            return nn.CrossEntropyLoss()
 
 
 def load_pretrained_weights(
@@ -391,7 +484,7 @@ def load_pretrained_weights(
     if filter_mlp:
         filtered_state_dict = {
             k: v for k, v in checkpoint.items() 
-            if not k.startswith("mlp_")
+            # if not k.startswith("mlp_")
         }
         skipped_keys = [k for k in checkpoint.keys() if k.startswith("mlp_")]
         if skipped_keys:

@@ -9,6 +9,7 @@ Table Transformer 训练模块
 - make_mvm_batch: MVM batch mask 生成
 - collect_per_feature_recon_loss: 特征维度重建损失统计
 """
+from __future__ import annotations
 
 import torch
 import torch.nn as nn
@@ -19,7 +20,7 @@ from typing import Tuple, Optional, Dict, Any
 import logging
 import os
 
-from src.config import Config
+from src.config import Config, FEATURE_COLUMNS
 
 
 def set_seed(seed: int):
@@ -172,7 +173,7 @@ def evaluate(
     test_loader, 
     criterion, 
     device
-) -> Tuple[float, float, float]:
+) -> Tuple[float, float, float, float, float]:
     """
     模型评估
     
@@ -186,8 +187,10 @@ def evaluate(
         epoch_loss: 平均损失
         epoch_acc: 准确率
         macro_f1: 宏平均 F1 分数
+        macro_precision: 宏平均精确率
+        macro_recall: 宏平均召回率
     """
-    from sklearn.metrics import f1_score
+    from sklearn.metrics import f1_score, precision_score, recall_score, classification_report
     
     model.eval()
     running_loss = 0.0
@@ -212,10 +215,15 @@ def evaluate(
             all_preds.extend(preds.cpu().tolist())
             all_labels.extend(labels.cpu().tolist())
     
-    macro_f1 = f1_score(all_labels, all_preds, average='macro')
+    # 计算各种指标
+    macro_f1 = f1_score(all_labels, all_preds, average='macro', zero_division=0)
+    macro_precision = precision_score(all_labels, all_preds, average='macro', zero_division=0)
+    macro_recall = recall_score(all_labels, all_preds, average='macro', zero_division=0)
+    
     epoch_loss = running_loss / running_total
     epoch_acc = running_correct / running_total
-    return epoch_loss, epoch_acc, macro_f1
+    
+    return epoch_loss, epoch_acc, macro_f1, macro_precision, macro_recall
 
 
 def run_mvm_v4_pretrain(model, train_loader, device):
@@ -369,7 +377,13 @@ def run_mvm_v4_pretrain(model, train_loader, device):
             f"Feat loss(avg per masked): {avg_feat_loss:.6f}"
         )
 
-        save_path = os.path.join(cfg_misc.MODEL_SAVE_PATH, f"mvm_v4_mawi_pretrained_model_{epoch}.pth")
+        # 根据模型 embedding 类型和特征数量生成有区分度的文件名
+        emb_tag = "shared" if hasattr(model.embedding, 'shared_linear') else "perfeature"
+        feat_tag = "allfeats" if len(Config.pretrain.MVM_FEATURE_IDX) == len(FEATURE_COLUMNS) else "mvmfeats"
+        save_path = os.path.join(
+            cfg_misc.MODEL_SAVE_PATH,
+            f"mvm_v4_mawi_{emb_tag}_{feat_tag}_epoch{epoch}.pth"
+        )
         torch.save(model.state_dict(), save_path)
         print(f"[INFO] Saved MVM v4 pretrained model to {save_path}")
 
@@ -465,7 +479,7 @@ def run_classification_training(
         scheduler.step()
         current_para = get_para_vec(model)
         para_diff = (current_para - prev_para).abs().mean().item()
-        val_loss, val_acc, macro_f1 = evaluate(model, val_loader, criterion, device)
+        val_loss, val_acc, macro_f1, macro_precision, macro_recall = evaluate(model, val_loader, criterion, device)
         
         mlp_out_weight = model.mlp_out.weight.data
         mlp_out_weight_norm = mlp_out_weight.norm().item()
@@ -474,7 +488,8 @@ def run_classification_training(
         print(
             f"[Epoch {epoch}/{cfg_t.EPOCHS}] "
             f"Train Loss: {train_loss:.4f} | Train Acc: {train_acc:.4f} | "
-            f"Val Loss: {val_loss:.4f} | Val Acc: {val_acc:.4f} | Macro F1: {macro_f1:.4f}"
+            f"Val Loss: {val_loss:.4f} | Val Acc: {val_acc:.4f} | "
+            f"Macro P: {macro_precision:.4f} | Macro R: {macro_recall:.4f} | Macro F1: {macro_f1:.4f}"
             f" | Para Diff: {para_diff:.6f} | MLP Out Weight Norm: {mlp_out_weight_norm:.6f}"
             f" | MLP Out Bias Norm: {mlp_bias_norm:.6f}"
         )
@@ -483,7 +498,8 @@ def run_classification_training(
             logger.info(
                 f"[Epoch {epoch}/{cfg_t.EPOCHS}] "
                 f"Train Loss: {train_loss:.4f} | Train Acc: {train_acc:.4f} | "
-                f"Val Loss: {val_loss:.4f} | Val Acc: {val_acc:.4f} | Macro F1: {macro_f1:.4f}"
+                f"Val Loss: {val_loss:.4f} | Val Acc: {val_acc:.4f} | "
+                f"Macro P: {macro_precision:.4f} | Macro R: {macro_recall:.4f} | Macro F1: {macro_f1:.4f}"
             )
         
         prev_para = current_para

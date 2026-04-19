@@ -158,7 +158,7 @@ class DatasetConfig:
                             if label_name in app_type.lower():
                                 cls.APP_TYPE_BY_DIR[app_type[:-5]] = label_name
                                 break
-        elif cls.dataset_name in ["tls120", "ustctfc2016", "ciper"]:
+        elif cls.dataset_name in ["tls120", "ustctfc2016", "ciper", "itc_net_scenario_a", "itc_net_scenario_b"]:
             cls.APP_TYPE_BY_DIR = {k: k for k, v in cls.APP_LABEL_MAP.items()}
 
 
@@ -250,7 +250,7 @@ class ModelConfig:
         cls.FSU_PRIOR_MODE = fsu_prior.get('mode', 'residual')
         
         # 类别数量（根据数据集计算）
-        if DatasetConfig.dataset_name in ["iscxvpn2016", "tls120", "ustctfc2016", "ciper"]:
+        if DatasetConfig.dataset_name in ["iscxvpn2016", "tls120", "ustctfc2016", "ciper", "itc_net_scenario_a", "itc_net_scenario_b", "itc_net_scenario_c", "itc_net_scenario_d", "itc_net_scenario_e"]:
             cls.NUM_CLASSES = len(DatasetConfig.APP_LABEL_MAP)
         else:
             cls.NUM_CLASSES = 0

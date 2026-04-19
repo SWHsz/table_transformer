@@ -10,15 +10,15 @@ project_root: null  # null 表示自动检测
 # ==========================
 dataset:
   # 数据集名称列表
-  available_datasets: ["iscxvpn2016", "mawi", "tls120", "ustctfc2016", "ciper"]
+  available_datasets: ["iscxvpn2016", "mawi", "tls120", "ustctfc2016", "ciper", "itc_net_scenario_a", "itc_net_scenario_b", "itc_net_scenario_c", "itc_net_scenario_d", "itc_net_scenario_e"]
   
   # 当前选择的数据集（索引或名称）
   # 可以是索引 0-4 或直接名称如 "ciper"
-  name: "ciper"
+  name: "iscxvpn2016"
   
   # 数据采样参数
   sampling:
-    x: 100  # 前 x 个包
+    x: 20  # 前 x 个包
     y: 0    # 中间 y 个包
     z: 0    # 后 z 个包
   
@@ -242,17 +242,323 @@ dataset:
         xnxx-cdn.com: 38
         yahoo.co.jp: 39
         yimg.jp: 40
+    
+    itc_net_scenario_a:
+      app_label_map:
+        "AP - Asan Pardakht": 0
+        "Adobe Connect": 1
+        "Aparat": 2
+        "Balad": 3
+        "Bazaar": 4
+        "Castbox": 5
+        "Clash of Clans": 6
+        "Clubhouse": 7
+        "Coursera": 8
+        "Digikala": 9
+        "Discord": 10
+        "Divar": 11
+        "Dropbox": 12
+        "Duolingo": 13
+        "Eitaa": 14
+        "Ewano": 15
+        "Facebook Lite": 16
+        "Facelab": 17
+        "Fidibo": 18
+        "Filimo": 19
+        "Firefox Browser": 20
+        "Football Strike": 21
+        "Gmail": 22
+        "Goodreads": 23
+        "Google Chrome": 24
+        "Google Maps": 25
+        "Google Meet": 26
+        "Google Play Store": 27
+        "InSave": 28
+        "Instagram": 29
+        "Likee": 30
+        "LinkedIn": 31
+        "Mafioso": 32
+        "Memrise": 33
+        "Mencherz": 34
+        "Microsoft Outlook": 35
+        "Myket": 36
+        "Neshan": 37
+        "OneDrive": 38
+        "Pinterest": 39
+        "Quiz Of Kings": 40
+        "Radio Javan": 41
+        "Shaypur": 42
+        "Skype": 43
+        "Snapchat": 44
+        "Snapp": 45
+        "Soroush Plus Messenger": 46
+        "Spotify": 47
+        "Taghche": 48
+        "Tapsi": 49
+        "Telegram": 50
+        "Telewebion": 51
+        "ToonMe": 52
+        "Torob": 53
+        "Twitter": 54
+        "Waze": 55
+        "Whatsapp Messenger": 56
+        "Youtube": 57
+        "iGap": 58
+
+    itc_net_scenario_b:
+      app_label_map:
+        "AP - Asan Pardakht": 0
+        "Adobe Connect": 1
+        "Aparat": 2
+        "Balad": 3
+        "Bazaar": 4
+        "Castbox": 5
+        "Clash of Clans": 6
+        "Clubhouse": 7
+        "Coursera": 8
+        "Digikala": 9
+        "Discord": 10
+        "Divar": 11
+        "Dropbox": 12
+        "Duolingo": 13
+        "Eitaa": 14
+        "Ewano": 15
+        "Facebook Lite": 16
+        "Facelab": 17
+        "Fidibo": 18
+        "Filimo": 19
+        "Firefox Browser": 20
+        "Football Strike": 21
+        "Gmail": 22
+        "Goodreads": 23
+        "Google Chrome": 24
+        "Google Maps": 25
+        "Google Meet": 26
+        "Google Play Store": 27
+        "InSave": 28
+        "Instagram": 29
+        "Likee": 30
+        "LinkedIn": 31
+        "Mafioso": 32
+        "Memrise": 33
+        "Mencherz": 34
+        "Microsoft Outlook": 35
+        "Myket": 36
+        "Neshan": 37
+        "OneDrive": 38
+        "Pinterest": 39
+        "Quiz Of Kings": 40
+        "Radio Javan": 41
+        "Shaypur": 42
+        "Skype": 43
+        "Snapchat": 44
+        "Snapp": 45
+        "Soroush Plus Messenger": 46
+        "Spotify": 47
+        "Taghche": 48
+        "Tapsi": 49
+        "Telegram": 50
+        "Telewebion": 51
+        "ToonMe": 52
+        "Torob": 53
+        "Twitter": 54
+        "Waze": 55
+        "Whatsapp Business": 56
+        "Whatsapp Messenger": 57
+        "Youtube": 58
+        "iGap": 59
+
+    itc_net_scenario_c:
+      app_label_map:
+        "AP - Asan Pardakht": 0
+        "Adobe Connect": 1
+        "Aparat": 2
+        "Balad": 3
+        "Bazaar": 4
+        "Castbox": 5
+        "Clash of Clans": 6
+        "Clubhouse": 7
+        "Coursera": 8
+        "Digikala": 9
+        "Discord": 10
+        "Divar": 11
+        "Dropbox": 12
+        "Duolingo": 13
+        "Eitaa": 14
+        "Ewano": 15
+        "Facebook Lite": 16
+        "Facelab": 17
+        "Fidibo": 18
+        "Filimo": 19
+        "Firefox Browser": 20
+        "Football Strike": 21
+        "Gmail": 22
+        "Goodreads": 23
+        "Google Chrome": 24
+        "Google Maps": 25
+        "Google Meet": 26
+        "Google Play Store": 27
+        "InSave": 28
+        "Instagram": 29
+        "Likee": 30
+        "LinkedIn": 31
+        "Mafioso": 32
+        "Memrise": 33
+        "Mencherz": 34
+        "Microsoft Outlook": 35
+        "Myket": 36
+        "Neshan": 37
+        "OneDrive": 38
+        "Pinterest": 39
+        "Quiz Of Kings": 40
+        "Radio Javan": 41
+        "Shaypur": 42
+        "Skype": 43
+        "Snapchat": 44
+        "Snapp": 45
+        "Soroush Plus Messenger": 46
+        "Spotify": 47
+        "Taghche": 48
+        "Tapsi": 49
+        "Telegram": 50
+        "Telewebion": 51
+        "ToonMe": 52
+        "Torob": 53
+        "Twitter": 54
+        "Waze": 55
+        "Whatsapp Messenger": 56
+        "Youtube": 57
+        "iGap": 58
+
+    itc_net_scenario_d:
+      app_label_map:
+        "AP - Asan Pardakht": 0
+        "Adobe Connect": 1
+        "Aparat": 2
+        "Balad": 3
+        "Bazaar": 4
+        "Castbox": 5
+        "Clash of Clans": 6
+        "Clubhouse": 7
+        "Coursera": 8
+        "Digikala": 9
+        "Discord": 10
+        "Divar": 11
+        "Dropbox": 12
+        "Duolingo": 13
+        "Eitaa": 14
+        "Ewano": 15
+        "Facebook Lite": 16
+        "Facelab": 17
+        "Fidibo": 18
+        "Filimo": 19
+        "Firefox Browser": 20
+        "Football Strike": 21
+        "Gmail": 22
+        "Goodreads": 23
+        "Google Chrome": 24
+        "Google Maps": 25
+        "Google Meet": 26
+        "Google Play Store": 27
+        "InSave": 28
+        "Instagram": 29
+        "Likee": 30
+        "LinkedIn": 31
+        "Mafioso": 32
+        "Memrise": 33
+        "Mencherz": 34
+        "Microsoft Outlook": 35
+        "Myket": 36
+        "Neshan": 37
+        "OneDrive": 38
+        "Pinterest": 39
+        "Quiz Of Kings": 40
+        "Radio Javan": 41
+        "Shaypur": 42
+        "Skype": 43
+        "Snapchat": 44
+        "Snapp": 45
+        "Soroush Plus Messenger": 46
+        "Spotify": 47
+        "Taghche": 48
+        "Tapsi": 49
+        "Telegram": 50
+        "Telewebion": 51
+        "ToonMe": 52
+        "Torob": 53
+        "Twitter": 54
+        "Waze": 55
+        "Whatsapp Messenger": 56
+        "Youtube": 57
+        "iGap": 58
+
+    itc_net_scenario_e:
+      app_label_map:
+        "AP - Asan Pardakht": 0
+        "Adobe Connect": 1
+        "Aparat": 2
+        "Balad": 3
+        "Bazaar": 4
+        "Castbox": 5
+        "Clash of Clans": 6
+        "Clubhouse": 7
+        "Coursera": 8
+        "Digikala": 9
+        "Divar": 10
+        "Dropbox": 11
+        "Duolingo": 12
+        "Eitaa": 13
+        "Ewano": 14
+        "Facebook Lite": 15
+        "Facelab": 16
+        "Fidibo": 17
+        "Filimo": 18
+        "Firefox Browser": 19
+        "Football Strike": 20
+        "Gmail": 21
+        "Goodreads": 22
+        "Google Chrome": 23
+        "Google Maps": 24
+        "Google Meet": 25
+        "Google Play Store": 26
+        "InSave": 27
+        "Instagram": 28
+        "Likee": 29
+        "Mafioso": 30
+        "Memrise": 31
+        "Mencherz": 32
+        "Myket": 33
+        "Neshan": 34
+        "OneDrive": 35
+        "Pinterest": 36
+        "Quiz Of Kings": 37
+        "Radio Javan": 38
+        "Shaypur": 39
+        "Skype": 40
+        "Snapchat": 41
+        "Snapp": 42
+        "Soroush Plus Messenger": 43
+        "Spotify": 44
+        "Taghche": 45
+        "Tapsi": 46
+        "Telegram": 47
+        "Telewebion": 48
+        "ToonMe": 49
+        "Torob": 50
+        "Whatsapp Messenger": 51
+        "Youtube": 52
+        "iGap": 53
 
 # ==========================
 # 2. 训练配置
 # ==========================
 training:
   # 任务类型: "cls", "mvm", "mvm_v4", "analysis", "attention_vis", "extract_emb"
-  task: "extract_emb"
+  task: "cls"
   
   # 基础训练参数
   batch_size: 16
-  learning_rate: 0.0001  # 1e-4
+  learning_rate: 0.00001  # 1e-4
   epochs: 200
   num_workers: 8
   seed: 999
@@ -310,24 +616,15 @@ pretrain:
   # MVM 使用的特征（FEATURE_COLUMNS 中的子集）
   mvm_features:
     - "frame.time_delta"
-    - "frame.len"
     - "ip.version"
     - "ip.hdr_len"
-    - "ip.dsfield"
     - "ip.dsfield.dscp"
-    - "ip.dsfield.ecn"
     - "ip.len"
-    - "ip.flags"
-    - "ip.flags.rb"
-    - "ip.flags.df"
     - "ip.flags.mf"
     - "ip.frag_offset"
-    - "ip.ttl"
     - "ip.proto"
-    - "ip.checksum.status"
     - "tcp.len"
     - "tcp.hdr_len"
-    - "tcp.flags"
     - "tcp.flags.res"
     - "tcp.flags.cwr"
     - "tcp.flags.urg"
@@ -336,19 +633,10 @@ pretrain:
     - "tcp.flags.reset"
     - "tcp.flags.syn"
     - "tcp.flags.fin"
-    - "tcp.window_size"
-    - "tcp.window_size_scalefactor"
-    - "tcp.checksum.status"
-    - "tcp.urgent_pointer"
     - "tcp.time_delta"
-    - "tcp.analysis.bytes_in_flight"
-    - "tcp.analysis.push_bytes_sent"
     - "tcp.segment"
     - "tcp.segment.count"
-    - "tcp.reassembled.length"
     - "udp.length"
-    - "udp.checksum.status"
-    - "l4_payload_len"
     - "direction"
   
   # 监控特征

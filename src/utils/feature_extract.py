@@ -88,12 +88,29 @@ def extract_bidirectional_flow_features(pcap_file, output_dir="flows"):
     filter_expr = rule[:-5]  # 去掉最后的 ' and '
     tmp_path = f"./tshark_temp_output_{os.getpid()}_{threading.get_ident()}.txt"
 
-    tshark_cmd = "tshark -r " + pcap_file + extract_str + "-T fields -Y \"" + filter_expr + " and (tcp or udp)\" > " + tmp_path
+    # 使用列表形式传递命令，避免 shell 解析问题
+    tshark_cmd = [
+        "tshark", "-r", pcap_file,
+        *extract_str.strip().split(),
+        "-T", "fields",
+        "-Y", f"{filter_expr} and (tcp or udp)"
+    ]
+    
+    with open(tmp_path, 'w') as f:
+        result = subprocess.run(tshark_cmd, shell=False, check=False, stdout=f, stderr=subprocess.PIPE)
+    if result.returncode != 0:
+        print(f"Warning: tshark failed for {pcap_file}: {result.stderr.decode('utf-8', errors='replace')[:200]}")
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+        return
 
-    subprocess.run(tshark_cmd, shell=True, check=True)
-    while not os.path.exists(tmp_path) or os.path.getsize(tmp_path) == 0:
-        print(f"Waiting for {tmp_path} to be written...")
-        sleep(1)
+    # tshark 完成后检查输出
+    if not os.path.exists(tmp_path) or os.path.getsize(tmp_path) == 0:
+        print(f"Skipping {pcap_file}: no matching packets after filtering")
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+        return
+
     # 读取 tshark 输出的临时文件
     df = pd.read_csv(tmp_path, sep="\t", header=None, names=fields, dtype=str)
     df_length = len(df)

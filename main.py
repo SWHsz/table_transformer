@@ -66,20 +66,37 @@ def task_train(args, device, cfg_d, cfg_t, cfg_m, cfg_misc):
     train_loader, val_loader, test_loader, num_classes = build_dataloaders_npy()
     print(f"[INFO] Num classes: {num_classes}")
     
+    # 如果时间特征掩盖启用，修改底层数据集
+    if args.mask_time:
+        TIME_FEATURE_INDICES = [1, 2, 3, 43, 44]  # frame.time_epoch, frame.time_delta, frame.time_relative, tcp.time_relative, tcp.time_delta
+        # 获取底层数据集（train/val/test 使用 random_split，共享同一个底层数据集）
+        base_dataset = train_loader.dataset
+        while hasattr(base_dataset, 'dataset'):
+            base_dataset = base_dataset.dataset
+        # base_dataset.X 是 numpy 数组 [N, T, F]
+        for idx in TIME_FEATURE_INDICES:
+            base_dataset.X[:, :, idx] = 0.0
+        print(f"[INFO] Masked time features at indices: {TIME_FEATURE_INDICES}")
+    
     # 构建模型（分类任务使用 task='cls'）
-    model = build_model(num_classes, device, task='cls')
+    model = build_model(num_classes, device, task='cls', embedding_type=args.embedding_type)
     
     # 加载预训练权重
     if args.pretrained_path:
         load_pretrained_weights(model, args.pretrained_path, device, filter_mlp=True)
     
-    # 冻结 encoder，只训练 MLP
-    freeze_encoder(model)
-    
-    # 构建优化器和调度器
-    optimizer = build_optimizer_for_finetune(model)
+    # 根据参数决定是否冻结 encoder
+    if not args.unfrozen:
+        # 冻结 encoder，只训练 MLP (frozen模式)
+        freeze_encoder(model)
+        print("[INFO] Running in FROZEN mode - encoder frozen, only MLP trainable")
+        optimizer = build_optimizer_for_finetune(model)
+    else:
+        # 不冻结encoder，全参数微调 (unfrozen模式)
+        print("[INFO] Running in UNFROZEN mode - all parameters trainable")
+        optimizer = build_optimizer(model)
     scheduler = build_scheduler(optimizer, step_size=50, gamma=0.8)
-    criterion = build_criterion(device, use_weight=False)
+    criterion = build_criterion(device, use_weight=False, use_focal=args.use_focal, focal_alpha=args.focal_alpha, focal_gamma=args.focal_gamma)
     
     # 设置日志
     logger = setup_logging(cfg_t)
@@ -108,8 +125,8 @@ def task_pretrain(args, device, cfg_d, cfg_t, cfg_p, cfg_misc):
     # 构建无标签数据加载器
     train_loader, num_classes = build_unlabeled_dataloader()
     
-    # 构建模型（无分类头）
-    model = build_model(num_classes=None, device=device)
+    # 构建模型（无分类头），传递 embedding_type
+    model = build_model(num_classes=None, device=device, embedding_type=args.embedding_type)
     
     # 运行预训练
     run_mvm_pretrain(
@@ -127,8 +144,16 @@ def task_pretrain_v4(args, device, cfg_d, cfg_t, cfg_p, cfg_misc):
     # 构建无标签数据加载器
     train_loader, num_classes = build_unlabeled_dataloader()
     
-    # 构建模型（无分类头）
-    model = build_model(num_classes=None, device=device)
+    # 构建模型（无分类头），传递 embedding_type
+    model = build_model(num_classes=None, device=device, 
+                       embedding_type=args.embedding_type)
+    
+    # 如果使用全量特征进行预训练
+    if args.mvm_all_features:
+        from src.config import FEATURE_COLUMNS, Config
+        Config.pretrain.MVM_FEATURE_IDX = list(range(len(FEATURE_COLUMNS)))
+        Config.pretrain.MVM_FEATURES = list(FEATURE_COLUMNS)
+        print(f"[INFO] Using ALL {len(FEATURE_COLUMNS)} features for MVM_v4 pretraining")
     
     # 运行 v4 预训练
     run_mvm_v4_pretrain(model, train_loader, device)
@@ -149,8 +174,8 @@ def task_evaluate(args, device, cfg_d, cfg_t):
     
     # 评估
     criterion = build_criterion(device, use_weight=False)
-    val_loss, val_acc, macro_f1 = evaluate(model, test_loader, criterion, device)
-    print(f"[INFO] Test Loss: {val_loss:.4f} | Acc: {val_acc:.4f} | Macro F1: {macro_f1:.4f}")
+    val_loss, val_acc, macro_f1, macro_precision, macro_recall = evaluate(model, test_loader, criterion, device)
+    print(f"[INFO] Test Loss: {val_loss:.4f} | Acc: {val_acc:.4f} | Macro P: {macro_precision:.4f} | Macro R: {macro_recall:.4f} | Macro F1: {macro_f1:.4f}")
 
 
 def task_extract_embeddings(args, device, cfg_d, cfg_t):
@@ -298,14 +323,90 @@ def task_loss_eval(args, device, cfg_d, cfg_t, cfg_p):
 
 
 def task_attention_vis(args, device, cfg_d, cfg_t):
-    """Attention 可视化任务（占位符，Task 5 处理）"""
-    print("[INFO] Attention visualization task - to be implemented in Task 5")
-    print("[INFO] This task calls attention_analysis.py")
-    # TODO: Task 5 将集成 attention_analysis 模块
-    # from attention_analysis import run_attention_analysis
-    # train_loader, val_loader, test_loader, num_classes = build_dataloaders_npy()
-    # model = build_model(num_classes, device)
-    # ...
+    """Attention 可视化任务"""
+    from src.analysis.attention import AttentionVisualizer
+    from src.config import FEATURE_COLUMNS
+    
+    # 导入可视化脚本的核心函数
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "attention_visualization",
+        os.path.join(os.path.dirname(__file__), "scripts", "attention_visualization.py")
+    )
+    attn_vis = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(attn_vis)
+    
+    # 数据
+    train_loader, val_loader, test_loader, num_classes = build_dataloaders_npy()
+    
+    # 模型
+    model = build_model(num_classes, device, task='attention_vis')
+    if args.model_path:
+        checkpoint = torch.load(args.model_path, map_location=device)
+        model.load_state_dict(checkpoint, strict=False)
+        print(f"[INFO] Loaded model from {args.model_path}")
+    
+    model.eval()
+    
+    # 选择对比类
+    label_map = cfg_d.APP_LABEL_MAP
+    preferred = ['google.com', 'twitter.com', 'garmin.com']
+    target_classes = {}
+    for name in preferred:
+        if name in label_map:
+            target_classes[name] = label_map[name]
+    if len(target_classes) < 3:
+        for name, idx in label_map.items():
+            if name not in target_classes:
+                target_classes[name] = idx
+            if len(target_classes) >= 3:
+                break
+    
+    # 可视化
+    save_dir = os.path.join('outputs', 'attention_analysis')
+    os.makedirs(save_dir, exist_ok=True)
+    
+    visualizer = AttentionVisualizer(model, device, FEATURE_COLUMNS)
+    fsu_short = attn_vis.get_fsu_short_names()
+    
+    # 选择代表性样本
+    selected = attn_vis.select_representative_samples(test_loader, target_classes, num_samples_per_class=3)
+    
+    class_names = list(target_classes.keys())
+    sample_attention = {}
+    for cls_name in class_names:
+        samples = selected[cls_name]
+        if not samples:
+            print(f"[WARN] No samples found for {cls_name}")
+            continue
+        x, mask, label = samples[0]
+        x = x.unsqueeze(0).to(device)
+        mask = mask.unsqueeze(0).to(device)
+        attn = attn_vis.extract_and_reshape_attention(visualizer, x, mask, model.num_features)
+        last_layer = max(attn.keys())
+        sample_attention[cls_name] = {
+            'time': attn[last_layer]['time'][0].numpy(),
+            'fsu': attn[last_layer]['fsu'][0].numpy(),
+        }
+    
+    attn_vis.setup_publication_style()
+    attn_vis.plot_time_attention_comparison(sample_attention, class_names, save_dir)
+    attn_vis.plot_fsu_attention_comparison(sample_attention, class_names, fsu_short, save_dir)
+    
+    # 类间平均和差异图
+    class_avg = attn_vis.compute_class_average_attention(visualizer, test_loader, target_classes, model.num_features)
+    if len(class_names) >= 2:
+        attn_vis.plot_attention_difference(class_avg, class_names[0], class_names[1], save_dir)
+    
+    # 统计分析
+    attn_vis.compute_attention_statistics(sample_attention, class_names, FEATURE_COLUMNS)
+    print("\n" + "="*70)
+    print("Class-averaged Attention Statistics")
+    print("="*70)
+    attn_vis.compute_attention_statistics(class_avg, class_names, FEATURE_COLUMNS)
+    
+    visualizer.remove_hooks()
+    print(f"\n[INFO] Attention visualization complete! Results saved to {save_dir}")
 
 
 def task_manifold(args, device, cfg_d, cfg_t):
@@ -335,6 +436,14 @@ def main():
     parser.add_argument("--sample_ratio", type=float, default=0.05, help="Sample ratio for embedding extraction")
     parser.add_argument("--num_batches", type=int, default=10, help="Number of batches for analysis")
     parser.add_argument("--seed", type=int, default=None, help="Random seed")
+    parser.add_argument("--unfrozen", action="store_true", help="Unfrozen mode - train all parameters instead of freezing encoder")
+    parser.add_argument("--use_focal", action="store_true", help="Use Focal Loss for addressing class imbalance")
+    parser.add_argument("--focal_alpha", type=float, default=1.0, help="Focal Loss alpha parameter")
+    parser.add_argument("--focal_gamma", type=float, default=2.0, help="Focal Loss gamma parameter")
+    parser.add_argument("--embedding_type", type=str, default="perfeature", choices=["perfeature", "shared"], help="Embedding type: perfeature or shared")
+    parser.add_argument("--mask_time", action="store_true", help="Mask time-related features (indices 1,2,3,43,44)")
+    parser.add_argument("--mvm_all_features", action="store_true", 
+                        help="Use all 56 features for MVM_v4 pretraining instead of mvm_features subset")
     args = parser.parse_args()
     
     # 初始化配置
