@@ -3,7 +3,6 @@
 ![INFOCOM 2027](https://img.shields.io/badge/IEEE%20INFOCOM-2027-blue)
 [![arXiv](https://img.shields.io/badge/arXiv-2603.10051-b31b1b.svg)](https://arxiv.org/abs/2603.10051)
 
-**Sizhe Huang, Zitong Li, and Shujie Yang**
 
 > **Accepted to IEEE INFOCOM 2027 (IEEE International Conference on Computer Communications).**
 > The preprint is publicly available on [arXiv](https://arxiv.org/abs/2603.10051).
