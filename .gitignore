@@ -94,3 +94,15 @@ evaluate_itc_net_scenarios.py
 # scripts 目录（可视化 / benchmark / 消融）
 # ============================================================
 scripts/
+
+# ProtoTab-Edge local environments, runs and exported models
+.venv/
+runs/
+*.pt
+*.pt.tmp
+*.pth
+*.onnx
+*.mlpackage/
+*.mlmodelc/
+*.mlmodel
+*.jsonl

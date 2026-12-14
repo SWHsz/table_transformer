@@ -1,3 +1,26 @@
+# ProtoTab-Edge
+
+This branch includes **ProtoTab-Edge**, a packet-table classifier with a
+field-preserving projection and four temporal Transformer blocks. The model
+trains from scratch and supports fixed-shape ONNX and Core ML export.
+
+**[Quick start and training](prototab_edge/README.md)** ·
+[Input fields and splits](prototab_edge/DATA.md) ·
+[Model](prototab_edge/model.py) ·
+[Export](prototab_edge/README.md#export-fixed-shape-graphs)
+
+```bash
+git clone --branch prototab-edge https://github.com/SWHsz/table_transformer.git
+cd table_transformer
+python -m pip install -e .
+python -m unittest discover -s tests -p 'test_edge_*.py' -v
+```
+
+The documentation below describes the original ProtoTab model on
+[`main`](https://github.com/SWHsz/table_transformer/tree/main).
+
+---
+
 # ProtoTab: Protocol-Native Tabular Representation Learning for Encrypted Traffic Classification
 
 ![INFOCOM 2027](https://img.shields.io/badge/IEEE%20INFOCOM-2027-blue)
